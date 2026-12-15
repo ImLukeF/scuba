@@ -9,6 +9,7 @@ let package = Package(
       name: "scuba",
       path: "Sources/scuba",
       swiftSettings: [.swiftLanguageMode(.v5)]
-    )
+    ),
+    .testTarget(name: "ScubaTests", dependencies: ["scuba"])
   ]
 )

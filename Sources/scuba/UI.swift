@@ -13,6 +13,10 @@ final class Model: ObservableObject {
   var engineName: EngineName = Config.load().engineName
   var show: (() -> Void)?
   var hide: (() -> Void)?
+  var renderCards: (([ScreenCard]) -> Void)?
+  private var placedCards: [ScreenCard] = [] {
+    didSet { if oldValue != placedCards { renderCards?(placedCards) } }
+  }
 
   private let listener = Listener()
   private var work: Task<Outcome, Never>?
@@ -46,6 +50,7 @@ final class Model: ObservableObject {
     listener.cancel()
     engineName = Config.load().engineName
     words = ""
+    placedCards = []
     answer = nil
     status = listening ? "Listening" : ""
     phase = listening ? .listening : .typing
@@ -76,7 +81,11 @@ final class Model: ObservableObject {
     if report != nil && (phase == .typing || phase == .listening) { return nil }
     begin()
     let job = Task { [weak self] in
-      let outcome = await runTask(task, engineName: name, app: app, region: selection, exclude: overlayWindowIDs) { status in
+      let outcome = await runTask(task, engineName: name, app: app, region: selection,
+        exclude: overlayWindowIDs, present: { [weak self] cards in
+          guard let self, self.phase == .working, !Task.isCancelled else { return }
+          self.placedCards = cards
+        }) { status in
         report?(status)
         Task { @MainActor [weak self] in self?.update(status) }
       }
@@ -91,6 +100,7 @@ final class Model: ObservableObject {
     hideTimer?.invalidate()
     region = nil
     words = ""
+    placedCards = []
     answer = nil
     status = "Looking"
     phase = .working
@@ -107,9 +117,10 @@ final class Model: ObservableObject {
     let stopped = work?.isCancelled == true
     work = nil
     status = stopped ? "Stopped" : (outcome.ok ? "Done" : "Couldn’t finish")
-    answer = !showResult || stopped || outcome.result.isEmpty ? nil : outcome.result
+    if stopped || !outcome.ok { placedCards = [] }
+    answer = !showResult || stopped || outcome.result.isEmpty || !placedCards.isEmpty ? nil : outcome.result
     phase = .done
-    hideTimer = Timer.scheduledTimer(withTimeInterval: answer == nil ? 2 : 30, repeats: false) { [weak self] _ in
+    hideTimer = Timer.scheduledTimer(withTimeInterval: answer == nil && placedCards.isEmpty ? 2 : 30, repeats: false) { [weak self] _ in
       Task { @MainActor in if self?.phase == .done { self?.close() } }
     }
   }
@@ -118,6 +129,7 @@ final class Model: ObservableObject {
     hideTimer?.invalidate()
     listener.cancel()
     words = ""
+    placedCards = []
     answer = nil
     status = ""
     region = nil
@@ -127,6 +139,7 @@ final class Model: ObservableObject {
 
   func escape() {
     if phase == .working {
+      placedCards = []
       status = "Stopping"
       work?.cancel()
       tripTakeover(reason: "escape")
@@ -186,6 +199,8 @@ final class OverlayWindow {
   let panel: KeyPanel
   let model: Model
   private var screen: NSScreen?
+  private var cards: [ScreenCard] = []
+  private var annotations: [ScreenCardPanel] = []
 
   init(model: Model) {
     self.model = model
@@ -207,6 +222,10 @@ final class OverlayWindow {
     panel.contentView = host
     model.show = { [weak self] in self?.show() }
     model.hide = { [weak self] in self?.hide() }
+    model.renderCards = { [weak self] cards in
+      self?.cards = cards
+      self?.placeCards()
+    }
     NotificationCenter.default.addObserver(self, selector: #selector(screensChanged),
       name: NSApplication.didChangeScreenParametersNotification, object: nil)
   }
@@ -220,7 +239,10 @@ final class OverlayWindow {
     let width = ceil(size.width), height = ceil(size.height)
     let frame = NSRect(x: (area.midX - width / 2).rounded(), y: area.maxY - height,
                        width: width, height: height)
-    if panel.frame != frame { panel.setFrame(frame, display: true) }
+    if panel.frame != frame {
+      panel.setFrame(frame, display: true)
+      if !cards.isEmpty { placeCards() }
+    }
   }
 
   func show() {
@@ -232,10 +254,30 @@ final class OverlayWindow {
     panel.acceptsTyping = typing
     panel.orderFrontRegardless()
     if typing { panel.makeKey() }
-    noteOverlayWindows([panel.windowNumber])
+    placeCards()
+  }
+
+  private func placeCards() {
+    let screens = NSScreen.screens
+    guard let top = screens.first?.frame.maxY else { return }
+    var occupied = [panel.frame]
+    var count = 0
+    for card in cards {
+      let point = CGPoint(x: card.point.x, y: top - card.point.y)
+      guard let display = screens.first(where: { $0.frame.insetBy(dx: -0.01, dy: -0.01).contains(point) }) else { continue }
+      if annotations.count == count { annotations.append(ScreenCardPanel()) }
+      let box = annotations[count]
+      box.place(card, at: point, in: display.visibleFrame.insetBy(dx: 6, dy: 6), avoiding: occupied)
+      if !box.isVisible { box.orderFrontRegardless() }
+      occupied.append(box.frame)
+      count += 1
+    }
+    while annotations.count > count { annotations.removeLast().orderOut(nil) }
+    noteOverlayWindows([panel.windowNumber] + annotations.map { $0.windowNumber })
   }
 
   private func hide() {
+    for annotation in annotations { annotation.orderOut(nil) }
     panel.orderOut(nil)
     noteOverlayWindows([])
   }
