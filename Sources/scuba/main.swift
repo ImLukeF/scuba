@@ -1,0 +1,28 @@
+// One binary: opened as Scuba.app it's the menu bar app; run from a terminal (or by Claude Code, Codex or
+// Antigravity) it's the `scuba` command, which talks to the running app.
+import AppKit
+
+let usage = """
+Scuba: a quiet helper that reads your Mac's screen and works its apps. Tap Right Option to ask.
+
+  scuba do "<request>" [--engine gemini|claude|codex|agy] [--app <App>] [--region x,y,w,h]
+        Do something, or answer a question about the screen. Prints what it's doing, then the result.
+  scuba screen [--app <App>] [--region x,y,w,h] [--image <file.jpg>]
+        Print the front window's controls (refs like e12) and visible text, and save a screenshot.
+  scuba act '<action JSON or list>'
+        Act with refs from the last `scuba screen`, e.g. '{"type":"click_ref","ref":"e12"}'
+        or '[{"type":"key","combo":"cmd+n"},{"type":"type","text":"water","submit":true}]'.
+        Types: click_ref, click (x,y in the last screenshot's pixels), type, set_value, key, scroll, drag, focus_app, wait.
+  scuba engine [gemini|claude|codex|agy]   Show or choose the engine.
+  scuba model <engine> <model>             Choose an engine's model.
+  scuba key gemini                         Save a Gemini API key (read from stdin) in the Keychain.
+
+Escape twice stops anything Scuba is doing.
+"""
+
+let arguments = CommandLine.arguments.dropFirst().filter { !$0.hasPrefix("-psn") && !$0.hasPrefix("-NS") }
+if arguments.isEmpty && getppid() == 1 {
+  runApp()
+} else {
+  exit(CLI.run(Array(arguments)))
+}

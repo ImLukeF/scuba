@@ -1,0 +1,43 @@
+#!/bin/bash
+# Builds Scuba.app into build/. With --install, puts it in /Applications and links the `scuba` command into
+# ~/.local/bin. Signs with SCUBA_SIGN (a codesigning identity) when set, so macOS keeps its permissions between builds.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+swift build -c release
+app=build/Scuba.app
+rm -rf "$app"
+mkdir -p "$app/Contents/MacOS"
+cp .build/release/scuba "$app/Contents/MacOS/scuba"
+version="1.0.$(git rev-list --count HEAD 2>/dev/null || echo 0)"
+cat > "$app/Contents/Info.plist" <<PLIST
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>CFBundleName</key><string>Scuba</string>
+  <key>CFBundleDisplayName</key><string>Scuba</string>
+  <key>CFBundleIdentifier</key><string>app.heyparley.scuba</string>
+  <key>CFBundleExecutable</key><string>scuba</string>
+  <key>CFBundlePackageType</key><string>APPL</string>
+  <key>CFBundleShortVersionString</key><string>$version</string>
+  <key>CFBundleVersion</key><string>$version</string>
+  <key>LSMinimumSystemVersion</key><string>14.0</string>
+  <key>LSUIElement</key><true/>
+  <key>NSMicrophoneUsageDescription</key><string>Scuba listens when you tap Right Option, so you can ask out loud.</string>
+  <key>NSSpeechRecognitionUsageDescription</key><string>Scuba turns what you say into words on this Mac.</string>
+  <key>NSAppleEventsUsageDescription</key><string>Scuba works your apps when you ask it to.</string>
+</dict>
+</plist>
+PLIST
+codesign --force --sign "${SCUBA_SIGN:--}" "$app"
+echo "Built $app ($version)"
+if [[ "${1:-}" == "--install" ]]; then
+  osascript -e 'quit app id "app.heyparley.scuba"' 2>/dev/null || true
+  sleep 0.5
+  rm -rf /Applications/Scuba.app
+  cp -R "$app" /Applications/Scuba.app
+  mkdir -p "$HOME/.local/bin"
+  ln -sf /Applications/Scuba.app/Contents/MacOS/scuba "$HOME/.local/bin/scuba"
+  open -g /Applications/Scuba.app
+  echo "Installed /Applications/Scuba.app; the scuba command is in ~/.local/bin."
+fi

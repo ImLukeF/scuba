@@ -1,0 +1,42 @@
+# Scuba
+
+A quiet helper for your Mac. Tap **Right Option**, say what you want, and Scuba reads the screen and works your apps.
+It doesn't talk back. It shows what it's doing in small cards at the top of the screen.
+
+- **Ask or tell.** "What does this error mean?" "Start a new note called Gym."
+- **Part of the screen.** Click the viewfinder in the pill and drag over the part you mean.
+- **Stop any time.** Press Escape twice, or just move the mouse while it's acting.
+- **Your choice of brain.** Claude Code, Codex or Antigravity on your own plan, or the Gemini API with your own key.
+
+## Install
+
+```sh
+scripts/build.sh --install
+```
+
+This builds `Scuba.app` into `/Applications` and links the `scuba` command into `~/.local/bin`. Allow Accessibility
+and Screen Recording when asked. Set `SCUBA_SIGN` to a codesigning identity so macOS keeps those permissions across
+rebuilds.
+
+## Engines
+
+| Engine | Needs | Default model |
+|---|---|---|
+| `claude` (default) | [Claude Code](https://claude.com/claude-code), signed in | `haiku` |
+| `codex` | Codex CLI, signed in | `gpt-6.1-terra` |
+| `agy` | Antigravity's `agy`, signed in | `gemini-4-hydrogen` |
+| `gemini` | A Gemini API key (`scuba key gemini`, or `GEMINI_API_KEY`) | `gemini-4-hydrogen` |
+
+Choose from the menu bar icon, or `scuba engine codex` and `scuba model codex <model>`.
+
+## The command
+
+Other agents can use Scuba as their eyes and hands on the Mac:
+
+```sh
+scuba do "open Notes and start a note called Water"   # prints each step, then the result
+scuba screen                                          # controls (e1, e2 …), visible text, a screenshot path
+scuba act '{"type":"click_ref","ref":"e12"}'          # act on the refs from the last `scuba screen`
+```
+
+`scuba help` lists everything. The command talks to the running app, so it uses the app's permissions.
