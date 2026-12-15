@@ -3,21 +3,24 @@ import Testing
 @testable import scuba
 
 struct OpenTargetTests {
-  @Test func finderWithoutAWindowOpensARealDirectory() throws {
-    let finder = try OpenTarget.resolve("Finder")
-    guard case let .application(url) = finder else { Issue.record("Finder wasn't an application"); return }
-    #expect(Bundle(url: url)?.bundleIdentifier == "com.apple.finder")
-    let home = URL(fileURLWithPath: "/Users/test", isDirectory: true)
-    #expect(finder.destination(viewer: true, hasWindow: false, home: home) == .folder(home))
-    #expect(finder.destination(viewer: true, hasWindow: true, home: home) == finder)
-    #expect(finder.destination(viewer: false, hasWindow: false, home: home) == finder)
+  @Test func applicationTargetsNeverSelectADirectory() throws {
+    let targets = [try OpenTarget.resolve("Finder"), OpenTarget.application(URL(fileURLWithPath: "/Example/Random.app"))]
+    for target in targets {
+      guard case .application(let url) = target else { Issue.record("Expected an application"); return }
+      let decision = target.decision
+      #expect(decision.actions.count == 1)
+      #expect(decision.actions.first?["type"] as? String == "focus_app")
+      #expect(decision.actions.first?["app"] as? String == url.path)
+      #expect(decision.actions.first?["path"] == nil)
+    }
   }
 
   @Test func applicationsResolvesToAFolderByNameAndPath() throws {
     let apps = try OpenTarget.resolve("/Applications", folderOnly: true)
     #expect(OpenTarget.named("Applications") == apps)
     #expect(try OpenTarget.resolve("Applications") == apps)
-    #expect(apps.destination(viewer: true, hasWindow: false, home: URL(fileURLWithPath: "/")) == apps)
+    #expect(apps.decision.actions.first?["type"] as? String == "open_folder")
+    #expect(apps.decision.actions.first?["path"] as? String == "/Applications")
   }
 
   @Test func shorterAppNamesMustBeUnambiguous() {

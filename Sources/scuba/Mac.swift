@@ -126,7 +126,7 @@ func bringForward(_ app: NSRunningApplication) {
   AXUIElementSetAttributeValue(AXUIElementCreateApplication(app.processIdentifier), kAXFrontmostAttribute as CFString, kCFBooleanTrue)
   if waitUntil(seconds: 0.6, ready: { frontmost()?.processIdentifier == app.processIdentifier }) { return }
   guard !isTakeoverTripped(), !Task.isCancelled else { return }
-  if let url = app.bundleURL { _ = try? requestOpen(url) }
+  if let url = app.bundleURL { _ = try? OpenTarget.application(url).requestOpen() }
 }
 
 // MARK: - Accessibility

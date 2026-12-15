@@ -38,25 +38,9 @@ final class MacSession: TaskSession {
                status: @escaping (String) -> Void) async -> Outcome {
     let context = recent.isEmpty ? "" :
       "Previous completed turns for reference only. Do not repeat actions.\n" + recent.joined(separator: "\n") + "\n\n"
-    let outcome: Outcome
-    if app == nil, region == nil, let name = prediction.take(request),
-       let match = OpenTarget.named(name), !Task.isCancelled, !isTakeoverTripped() {
-      let start = Date()
-      status("Opening \(name)")
-      beginActionWindow()
-      defer { endActionWindow() }
-      do {
-        _ = try match.open()
-        screen.didAct()
-        outcome = Outcome(ok: true, result: "Opened \(name)", steps: 1, seconds: -start.timeIntervalSinceNow, isAnswer: false)
-      } catch {
-        outcome = Outcome(ok: false, result: (error as? Failure)?.message ?? error.localizedDescription,
-                          steps: 1, seconds: -start.timeIntervalSinceNow)
-      }
-    } else {
-      outcome = await runTask(request, context: context, session: self, app: app, region: region,
-                              exclude: overlayWindowIDs, present: present, status: status)
-    }
+    let prepared = app == nil && region == nil ? prediction.take(request).flatMap(OpenTarget.named) : nil
+    let outcome = await runTask(request, context: context, session: self, app: app, region: region,
+                                prepared: prepared?.decision, exclude: overlayWindowIDs, present: present, status: status)
     if outcome.ok {
       let row = ["request": String(request.prefix(400)), "result": String(outcome.result.prefix(600))]
       if let data = try? JSONEncoder().encode(row) {

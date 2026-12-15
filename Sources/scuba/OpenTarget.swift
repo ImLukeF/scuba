@@ -1,11 +1,10 @@
 import AppKit
 
-/// Both the voice shortcut and the engine resolve to the same native operation.
+/// An app and a folder are distinct targets, even when the app has no windows.
 enum OpenTarget: Equatable {
   case application(URL)
   case folder(URL)
 
-  private static let viewerID = "com.apple.finder"
   private static let searchRoots = [
     "/Applications", "/System/Applications", "/System/Applications/Utilities", "/Applications/Utilities",
     FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Applications").path,
@@ -85,10 +84,15 @@ enum OpenTarget: Equatable {
     return matches.count == 1 ? matches.first : nil
   }
 
-  /// Finder is normally running even when only its desktop is visible.
-  func destination(viewer: Bool, hasWindow: Bool, home: URL) -> Self {
-    if case .application = self, viewer && !hasWindow { return .folder(home) }
-    return self
+  var decision: Decision {
+    Decision(say: "Opening \(label)", actions: [action], done: true, result: "Opened \(label)", isAnswer: false)
+  }
+
+  private var action: [String: String] {
+    switch self {
+    case .application(let url): return ["type": "focus_app", "app": url.path]
+    case .folder(let url): return ["type": "open_folder", "path": url.path]
+    }
   }
 
   static func hasWindow(_ pid: pid_t) -> Bool {
@@ -103,45 +107,29 @@ enum OpenTarget: Equatable {
   }
 
   func open() throws -> NSRunningApplication {
-    let url: URL
-    switch self {
-    case .application(let app): url = app
-    case .folder:
-      guard let viewer = NSWorkspace.shared.urlForApplication(withBundleIdentifier: Self.viewerID) else {
-        throw fail("The Mac’s file viewer is unavailable.")
-      }
-      url = viewer
-    }
-    guard let id = Bundle(url: url)?.bundleIdentifier else { throw fail("Invalid application.") }
-    let existing = NSRunningApplication.runningApplications(withBundleIdentifier: id).first {
-      $0.bundleURL?.resolvingSymlinksInPath().standardizedFileURL.path == url.resolvingSymlinksInPath().standardizedFileURL.path
-    }
     guard !Task.isCancelled && !isTakeoverTripped() else { throw fail("Stopped.") }
-    let visible = existing.map { Self.hasWindow($0.processIdentifier) } ?? false
-    let target = destination(viewer: id == Self.viewerID, hasWindow: visible, home: FileManager.default.homeDirectoryForCurrentUser)
     let app: NSRunningApplication
-    switch target {
-    case .folder(let folder):
-      app = try requestOpen(url, folder: folder)
-    case .application:
-      if let existing, visible {
-        bringForward(existing)
-        app = existing
-      } else {
-        app = try requestOpen(url)
-      }
+    if case .application(let url) = self,
+       let id = Bundle(url: url)?.bundleIdentifier,
+       let existing = NSRunningApplication.runningApplications(withBundleIdentifier: id).first(where: {
+         $0.bundleURL?.resolvingSymlinksInPath().standardizedFileURL.path == url.resolvingSymlinksInPath().standardizedFileURL.path
+       }), Self.hasWindow(existing.processIdentifier) {
+      bringForward(existing)
+      app = existing
+    } else {
+      app = try requestOpen()
     }
     let deadline = ProcessInfo.processInfo.systemUptime + 4
     repeat {
       guard !Task.isCancelled && !isTakeoverTripped() else { throw fail("Stopped.") }
       if frontmost()?.processIdentifier == app.processIdentifier, Self.hasWindow(app.processIdentifier) {
-        if case .folder(let folder) = target {
+        if case .folder(let folder) = self {
           if Self.showing(folder, pid: app.processIdentifier) { return app }
         } else { return app }
       }
       Thread.sleep(forTimeInterval: 0.04)
     } while ProcessInfo.processInfo.systemUptime < deadline
-    throw fail("Couldn’t confirm a visible window for \(target.label).")
+    throw fail("Couldn’t confirm a visible window for \(label).")
   }
 
   var label: String {
@@ -167,22 +155,25 @@ private final class OpenReply: @unchecked Sendable {
   var error: Error?
 }
 
-func requestOpen(_ url: URL, folder: URL? = nil) throws -> NSRunningApplication {
-  guard !Task.isCancelled, !isTakeoverTripped() else { throw fail("Stopped.") }
-  let configuration = NSWorkspace.OpenConfiguration()
-  configuration.activates = true
-  let reply = OpenReply()
-  let completion: @Sendable (NSRunningApplication?, Error?) -> Void = { app, error in
-    reply.app = app
-    reply.error = error
-    reply.done.signal()
+extension OpenTarget {
+  func requestOpen() throws -> NSRunningApplication {
+    guard !Task.isCancelled, !isTakeoverTripped() else { throw fail("Stopped.") }
+    let configuration = NSWorkspace.OpenConfiguration()
+    configuration.activates = true
+    let reply = OpenReply()
+    let completion: @Sendable (NSRunningApplication?, Error?) -> Void = { app, error in
+      reply.app = app
+      reply.error = error
+      reply.done.signal()
+    }
+    switch self {
+    case .application(let url):
+      NSWorkspace.shared.openApplication(at: url, configuration: configuration, completionHandler: completion)
+    case .folder(let url):
+      NSWorkspace.shared.open(url, configuration: configuration, completionHandler: completion)
+    }
+    guard reply.done.wait(timeout: .now() + 8) == .success else { throw fail("macOS didn’t finish opening the target.") }
+    guard let app = reply.app else { throw fail(reply.error?.localizedDescription ?? "The target couldn’t open.") }
+    return app
   }
-  if let folder {
-    NSWorkspace.shared.open([folder], withApplicationAt: url, configuration: configuration, completionHandler: completion)
-  } else {
-    NSWorkspace.shared.openApplication(at: url, configuration: configuration, completionHandler: completion)
-  }
-  guard reply.done.wait(timeout: .now() + 8) == .success else { throw fail("macOS didn’t finish opening the app.") }
-  guard let app = reply.app else { throw fail(reply.error?.localizedDescription ?? "The app couldn’t open.") }
-  return app
 }

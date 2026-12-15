@@ -38,7 +38,7 @@ short cards. "cards" replaces the displayed set, [] clears it, omission leaves i
 subsequent screenshots. You may update them each step without clicking anything. Use done:true when finished. \
 Keep the full answer in result as well. For a plain answer without a useful location omit cards.
 
-Actions (batch up to 6 that don't need a new screen in between, e.g. focus_app + key + type + Return):
+Actions (batch up to 6 that don't need a new screen in between):
 - {"type":"click_ref","ref":"e12"} click a listed control (best: instant)
 - {"type":"click","x":640,"y":400,"button":"left","count":1} click screenshot pixels (count 2 = double click)
 - {"type":"type","text":"water","submit":false} type at the focus (submit:true presses Return)
@@ -46,8 +46,8 @@ Actions (batch up to 6 that don't need a new screen in between, e.g. focus_app +
 - {"type":"key","combo":"cmd+l"} keys: cmd/shift/alt/ctrl + letter/digit/return/escape/tab/space/delete/up/down/left/right/home/end/pageup/pagedown/f1-f12
 - {"type":"scroll","x":640,"y":400,"dy":500} positive dy scrolls down
 - {"type":"drag","x":100,"y":200,"toX":400,"toY":200}
-- {"type":"focus_app","app":"Safari"} open an app by its full Mac name or bundle identifier and confirm its window
-- {"type":"open_folder","path":"/Applications"} open a directory in Finder and confirm its window. Use an absolute path or ~/ path.
+- {"type":"focus_app","app":"<app name or bundle identifier>"} open or reactivate that app and confirm a visible window
+- {"type":"open_folder","path":"<directory path>"} open a requested directory in the default file viewer. Use an absolute path or ~/ path.
 - {"type":"wait","ms":500}
 
 Prefer click_ref and keyboard shortcuts over pixel clicks. If the request is a question, answer it in "result" with \
@@ -200,7 +200,8 @@ func toHelper(_ action: [String: Any]) -> [String: Any] {
 /// Runs a task until the engine says it's done, you take over, a step fails twice, or time runs out.
 /// `exclude` lists Scuba's own windows, so they're left out of the picture.
 func runTask(
-  _ task: String, context: String, session: MacSession, app: String? = nil, region: Region? = nil, exclude: @escaping () -> [Int] = { [] },
+  _ task: String, context: String, session: MacSession, app: String? = nil, region: Region? = nil,
+  prepared: Decision? = nil, exclude: @escaping () -> [Int] = { [] },
   present: @MainActor @Sendable ([ScreenCard]) -> Void, status: @escaping (String) -> Void
 ) async -> Outcome {
   let started = Date()
@@ -210,6 +211,7 @@ func runTask(
   var acted = false
   var failures = 0
   var primed = false
+  var lastFailure: String?
   defer { hudClear() }
   if Task.isCancelled || isTakeoverTripped() { return Outcome(ok: false, result: "Stopped.", steps: 0, seconds: seconds()) }
   if let app {
@@ -222,49 +224,58 @@ func runTask(
   for step in 1...maxSteps {
     if Task.isCancelled || isTakeoverTripped() { return Outcome(ok: false, result: "Stopped.", steps: step - 1, seconds: seconds()) }
     if Date().timeIntervalSince(started) > totalTimeout { break }
-    if step == 1 { status("Looking") }
-    await session.screen.waitForUpdate()
-    if Task.isCancelled || isTakeoverTripped() { return Outcome(ok: false, result: "Stopped.", steps: step - 1, seconds: seconds()) }
-    let screen: [String: Any]
-    do {
-      screen = try readScreenNow(app: app, region: region, exclude: exclude(), live: session.screen)
-    } catch {
-      return Outcome(ok: false, result: (error as? Failure)?.message ?? error.localizedDescription, steps: step - 1, seconds: seconds())
-    }
-    guard let image = (screen["image"] as? String).flatMap({ Data(base64Encoded: $0) }) else {
-      return Outcome(ok: false, result: screen["imageError"] as? String
-        ?? "Scuba can't see the screen. Allow it in System Settings › Privacy & Security › Screen Recording.",
-        steps: step - 1, seconds: seconds())
-    }
-    let continuing = brain.stateful && primed
-    let prompt = continuing
-      ? (trace.last.map { "Last step: \($0)\n\n" } ?? "") + describeScreen(screen, region: region) + "\n\nStep \(step) of at most \(maxSteps)."
-      : context + "Request: \(task)\n\n" + (trace.isEmpty ? "" : "Steps so far:\n\(trace.joined(separator: "\n"))\n\n")
-        + describeScreen(screen, region: region) + "\n\nStep \(step) of at most \(maxSteps)."
     let decision: Decision
-    do {
-      let raw = try await withTimeout(min(brain.stepTimeout, max(1, totalTimeout - Date().timeIntervalSince(started))), "The engine") {
-        try await brain.ask(system: loopSystem, prompt: prompt, jpeg: image, session: session.id)
+    if step == 1, let prepared {
+      decision = prepared
+    } else {
+      if step == 1 { status("Looking") }
+      await session.screen.waitForUpdate()
+      if Task.isCancelled || isTakeoverTripped() { return Outcome(ok: false, result: "Stopped.", steps: step - 1, seconds: seconds()) }
+      let screen: [String: Any]
+      do {
+        screen = try readScreenNow(app: app, region: region, exclude: exclude(), live: session.screen)
+      } catch {
+        return Outcome(ok: false, result: (error as? Failure)?.message ?? error.localizedDescription, steps: step - 1, seconds: seconds())
       }
-      decision = try parseDecision(raw)
-      primed = brain.stateful
-    } catch {
+      guard let image = (screen["image"] as? String).flatMap({ Data(base64Encoded: $0) }) else {
+        return Outcome(ok: false, result: screen["imageError"] as? String
+          ?? "Scuba can't see the screen. Allow it in System Settings › Privacy & Security › Screen Recording.",
+          steps: step - 1, seconds: seconds())
+      }
+      let continuing = brain.stateful && primed
+      let prompt = continuing
+        ? (trace.last.map { "Last step: \($0)\n\n" } ?? "") + describeScreen(screen, region: region) + "\n\nStep \(step) of at most \(maxSteps)."
+        : context + "Request: \(task)\n\n" + (trace.isEmpty ? "" : "Steps so far:\n\(trace.joined(separator: "\n"))\n\n")
+          + describeScreen(screen, region: region) + "\n\nStep \(step) of at most \(maxSteps)."
+      do {
+        let raw = try await withTimeout(min(brain.stepTimeout, max(1, totalTimeout - Date().timeIntervalSince(started))), "The engine") {
+          try await brain.ask(system: loopSystem, prompt: prompt, jpeg: image, session: session.id)
+        }
+        decision = try parseDecision(raw)
+        primed = brain.stateful
+      } catch {
+        if Task.isCancelled || isTakeoverTripped() { return Outcome(ok: false, result: "Stopped.", steps: step - 1, seconds: seconds()) }
+        primed = false
+        let why = error.localizedDescription
+        trace.append("\(step). (the engine: \(why))")
+        failures += 1
+        if failures >= 2 { return Outcome(ok: false, result: why, steps: step, seconds: seconds()) }
+        continue
+      }
       if Task.isCancelled || isTakeoverTripped() { return Outcome(ok: false, result: "Stopped.", steps: step - 1, seconds: seconds()) }
-      primed = false
-      let why = error.localizedDescription
-      trace.append("\(step). (the engine: \(why))")
-      failures += 1
-      if failures >= 2 { return Outcome(ok: false, result: why, steps: step, seconds: seconds()) }
-      continue
-    }
-    if Task.isCancelled || isTakeoverTripped() { return Outcome(ok: false, result: "Stopped.", steps: step - 1, seconds: seconds()) }
-    if let cards = decision.cards {
-      await present(ScreenCard.resolve(cards, screen: screen, region: region))
-      if Task.isCancelled || isTakeoverTripped() { return Outcome(ok: false, result: "Stopped.", steps: step - 1, seconds: seconds()) }
+      if let cards = decision.cards {
+        await present(ScreenCard.resolve(cards, screen: screen, region: region))
+        if Task.isCancelled || isTakeoverTripped() { return Outcome(ok: false, result: "Stopped.", steps: step - 1, seconds: seconds()) }
+      }
     }
     if decision.actions.isEmpty {
       if !decision.say.isEmpty { status(decision.say) }
-      if decision.done { return decision.completion(acted: acted, steps: step, seconds: seconds()) }
+      if decision.done {
+        if let lastFailure {
+          return Outcome(ok: false, result: lastFailure, steps: step, seconds: seconds())
+        }
+        return decision.completion(acted: acted, steps: step, seconds: seconds())
+      }
       let activity = decision.cards == nil ? "no action" : "updated screen cards"
       trace.append("\(step). \(decision.say) (\(activity))")
       continue
@@ -282,10 +293,12 @@ func runTask(
       return Outcome(ok: false, result: "Stopped: you took over.", steps: step, seconds: seconds())
     }
     let failedAt = outcome["failedAt"] as? Int
-    if let failedAt, decision.actions.indices.contains(failedAt),
-       let kind = decision.actions[failedAt]["type"] as? String, kind == "focus_app" || kind == "open_folder" {
-      return Outcome(ok: false, result: outcome["error"] as? String ?? "Couldn’t open that window.",
-                     steps: step, seconds: seconds())
+    if failedAt != nil {
+      let message = outcome["error"] as? String ?? "The action failed."
+      if lastFailure != nil { return Outcome(ok: false, result: message, steps: step, seconds: seconds()) }
+      lastFailure = message
+    } else {
+      lastFailure = nil
     }
     let done = decision.actions.prefix(failedAt ?? decision.actions.count).map(said)
     let failed = failedAt.map { " — \(said(decision.actions[$0])) failed: \(outcome["error"] as? String ?? "")" } ?? ""
