@@ -22,6 +22,8 @@ let loopSystem = """
 You operate a Mac for the user, fast, and you can answer questions about what's on screen. Each turn you get a \
 screenshot and the front window's controls (refs e1, e2, ...).
 
+Each new request is a new objective in the same conversation. Use prior turns to resolve references, but use only the latest screenshot and controls for actions. Never repeat finished work.
+
 Reply with compact JSON only:
 {"say":"","actions":[],"done":false,"result":""}
 
@@ -122,20 +124,10 @@ func describeScreen(_ screen: [String: Any], region: Region?) -> String {
 }
 
 /// Reads the screen. With a region, the picture is only that part, and pixel clicks are placed inside it.
-func readScreenNow(app: String?, region: Region?, exclude: [Int]) throws -> [String: Any] {
+func readScreenNow(app: String?, region: Region?, exclude: [Int], live: LiveScreen? = nil) throws -> [String: Any] {
   var args: [String: Any] = ["maxSide": 1280, "quality": 0.62, "maxElements": 120, "excludeWindowIds": exclude]
   if let app { args["app"] = app }
-  if region != nil { args["image"] = false }
-  var screen = try readScreen(args)
-  if let region {
-    let shot = try captureRegion(region, maxSide: 1280, quality: 0.75, exclude: Set(exclude.map { CGWindowID($0) }))
-    setLastShot((region, shot.width, shot.height))
-    screen["image"] = shot.jpeg.base64EncodedString()
-    screen["width"] = shot.width
-    screen["height"] = shot.height
-    screen.removeValue(forKey: "imageError")
-  }
-  return screen
+  return try readScreen(args, live: live, region: region)
 }
 
 func captureRegion(_ region: Region, maxSide: Int, quality: Double, exclude: Set<CGWindowID>) throws -> Capture {
@@ -200,23 +192,17 @@ func toHelper(_ action: [String: Any]) -> [String: Any] {
 /// Runs a task until the engine says it's done, you take over, a step fails twice, or time runs out.
 /// `exclude` lists Scuba's own windows, so they're left out of the picture.
 func runTask(
-  _ task: String, engineName: EngineName, app: String? = nil, region: Region? = nil, exclude: @escaping () -> [Int] = { [] },
-  present: @MainActor ([ScreenCard]) -> Void, status: @escaping (String) -> Void
+  _ task: String, context: String, session: MacSession, app: String? = nil, region: Region? = nil, exclude: @escaping () -> [Int] = { [] },
+  present: @MainActor @Sendable ([ScreenCard]) -> Void, status: @escaping (String) -> Void
 ) async -> Outcome {
   let started = Date()
   let seconds = { (Date().timeIntervalSince(started) * 10).rounded() / 10 }
-  let brain = engine(engineName)
-  let session = UUID().uuidString
+  let brain = session.brain
   var trace: [String] = []
   var failures = 0
   var primed = false
-  _ = startTakeover()
-  defer {
-    _ = stopTakeover()
-    hudClear()
-    brain.close(session: session)
-  }
-  if Task.isCancelled { return Outcome(ok: false, result: "Stopped.", steps: 0, seconds: seconds()) }
+  defer { hudClear() }
+  if Task.isCancelled || isTakeoverTripped() { return Outcome(ok: false, result: "Stopped.", steps: 0, seconds: seconds()) }
   if let app {
     status("Opening \(app)")
     _ = try? guiAction(["type": "focus_app", "app": app])
@@ -226,9 +212,11 @@ func runTask(
     if Task.isCancelled || isTakeoverTripped() { return Outcome(ok: false, result: "Stopped.", steps: step - 1, seconds: seconds()) }
     if Date().timeIntervalSince(started) > totalTimeout { break }
     if step == 1 { status("Looking") }
+    await session.screen.waitForUpdate()
+    if Task.isCancelled || isTakeoverTripped() { return Outcome(ok: false, result: "Stopped.", steps: step - 1, seconds: seconds()) }
     let screen: [String: Any]
     do {
-      screen = try readScreenNow(app: app, region: region, exclude: exclude())
+      screen = try readScreenNow(app: app, region: region, exclude: exclude(), live: session.screen)
     } catch {
       return Outcome(ok: false, result: (error as? Failure)?.message ?? error.localizedDescription, steps: step - 1, seconds: seconds())
     }
@@ -240,12 +228,12 @@ func runTask(
     let continuing = brain.stateful && primed
     let prompt = continuing
       ? (trace.last.map { "Last step: \($0)\n\n" } ?? "") + describeScreen(screen, region: region) + "\n\nStep \(step) of at most \(maxSteps)."
-      : "Request: \(task)\n\n" + (trace.isEmpty ? "" : "Steps so far:\n\(trace.joined(separator: "\n"))\n\n")
+      : context + "Request: \(task)\n\n" + (trace.isEmpty ? "" : "Steps so far:\n\(trace.joined(separator: "\n"))\n\n")
         + describeScreen(screen, region: region) + "\n\nStep \(step) of at most \(maxSteps)."
     let decision: Decision
     do {
       let raw = try await withTimeout(min(brain.stepTimeout, max(1, totalTimeout - Date().timeIntervalSince(started))), "The engine") {
-        try await brain.ask(system: loopSystem, prompt: prompt, jpeg: image, session: session)
+        try await brain.ask(system: loopSystem, prompt: prompt, jpeg: image, session: session.id)
       }
       decision = try parseDecision(raw)
       primed = brain.stateful
@@ -277,7 +265,8 @@ func runTask(
     } catch {
       outcome = ["results": [], "failedAt": 0, "error": (error as? Failure)?.message ?? error.localizedDescription]
     }
-    if isTakeoverTripped() || (outcome["error"] as? String)?.contains("took control") == true {
+    session.screen.didAct()
+    if Task.isCancelled || isTakeoverTripped() || (outcome["error"] as? String)?.contains("took control") == true {
       return Outcome(ok: false, result: "Stopped: you took over.", steps: step, seconds: seconds())
     }
     let failedAt = outcome["failedAt"] as? Int
@@ -287,7 +276,6 @@ func runTask(
     if decision.done && failedAt == nil {
       return Outcome(ok: true, result: decision.result.isEmpty ? decision.say : decision.result, steps: step, seconds: seconds())
     }
-    try? await Task.sleep(nanoseconds: 90_000_000)
   }
   return Outcome(ok: false, result: "Stopped after \(trace.count) steps without finishing.", steps: trace.count, seconds: seconds())
 }

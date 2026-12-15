@@ -1,0 +1,165 @@
+import Foundation
+import Testing
+@testable import scuba
+
+@MainActor private final class SpeechStub: VoiceInput {
+  var onWords: ((String) -> Void)?
+  var onEnd: ((String) -> Void)?
+  var onProblem: ((String) -> Void)?
+  var active = false
+  var draft = ""
+  func start() { active = true }
+  func finishPhrase() { onEnd?(draft); draft = "" }
+  func cancel() { active = false }
+  func say(_ text: String) {
+    draft = text
+    onWords?(text)
+    finishPhrase()
+  }
+}
+
+private final class SessionStub: TaskSession, @unchecked Sendable {
+  private let lock = NSLock()
+  private var requests: [String] = []
+  private var selections: [Region?] = []
+  var regions: [Region?] { lock.withLock { selections } }
+  private var inFlight = 0
+  private var high = 0
+  private var closed = false
+  private let succeeds: Bool
+  init(succeeds: Bool = true) { self.succeeds = succeeds }
+
+  var seen: [String] { lock.withLock { requests } }
+  var peak: Int { lock.withLock { high } }
+  var stopped: Bool { lock.withLock { closed } }
+  func pauseCapture() {}
+  func close() { lock.withLock { closed = true } }
+
+  func execute(_ request: String, app: String?, region: Region?,
+               present: @MainActor @Sendable ([ScreenCard]) -> Void,
+               status: @escaping (String) -> Void) async -> Outcome {
+    lock.withLock { requests.append(request); selections.append(region); inFlight += 1; high = max(high, inFlight) }
+    defer { lock.withLock { inFlight -= 1 } }
+    status("Processing")
+    try? await Task.sleep(for: .milliseconds(25))
+    return Outcome(ok: succeeds, result: "Result " + request, steps: 1, seconds: 0.025)
+  }
+}
+
+@Suite(.serialized) @MainActor
+struct SessionTests {
+  private func settle(_ model: Model) async throws {
+    for _ in 0..<200 {
+      if model.phase != .working { return }
+      try await Task.sleep(for: .milliseconds(5))
+    }
+    Issue.record("Task never finished")
+  }
+
+  @Test func keepsListeningAndDrainsInOrder() async throws {
+    let speech = SpeechStub()
+    let session = SessionStub()
+    var sessions = 0
+    let model = Model(listener: speech) { _ in sessions += 1; return session }
+    model.continuous = true
+    #expect(!speech.active)
+    model.hotkey()
+    speech.say("first")
+    speech.say("second")
+    speech.say("third")
+    #expect(model.pending == ["second", "third"])
+    #expect(model.listening && speech.active)
+    try await settle(model)
+    #expect(model.phase == .listening)
+    #expect(model.answer == "Result third")
+    speech.say("fourth")
+    try await settle(model)
+    #expect(session.seen == ["first", "second", "third", "fourth"])
+    #expect(sessions == 1 && session.peak == 1)
+    model.escape()
+    #expect(model.phase == .idle && !speech.active && session.stopped)
+  }
+
+  @Test func selectionSurvivesQueuedAndLaterCommandsUntilStopped() async throws {
+    let speech = SpeechStub()
+    let session = SessionStub()
+    let model = Model(listener: speech) { _ in session }
+    model.continuous = true
+    let area = Region(x: 20, y: 30, width: 230, height: 100)
+    model.open(listening: true, region: area)
+    speech.say("first")
+    speech.say("second")
+    try await settle(model)
+    speech.say("third")
+    try await settle(model)
+    #expect(session.regions == [area, area, area])
+    model.hotkey()
+    #expect(model.region == nil && !speech.active)
+  }
+
+  @Test func stopDiscardsFollowUpsAndOldCallbacks() async throws {
+    let speech = SpeechStub()
+    let session = SessionStub()
+    let model = Model(listener: speech) { _ in session }
+    model.continuous = true
+    model.hotkey()
+    speech.say("first")
+    speech.say("second")
+    model.escape()
+    speech.say("late callback")
+    try await settle(model)
+    #expect(!session.seen.contains("second") && !session.seen.contains("late callback"))
+    #expect(model.pending.isEmpty && session.stopped && !speech.active)
+    #expect(model.status == "Stopped")
+    model.shutdown()
+  }
+
+  @Test func failedTaskDoesNotTriggerDependentWork() async throws {
+    let speech = SpeechStub()
+    let session = SessionStub(succeeds: false)
+    let model = Model(listener: speech) { _ in session }
+    model.continuous = true
+    model.open(listening: true)
+    speech.say("first")
+    speech.say("use the result")
+    try await settle(model)
+    #expect(session.seen == ["first"])
+    #expect(!model.listening && session.stopped && model.pending.isEmpty)
+    model.shutdown()
+  }
+
+  @Test func silenceClosesSessionAfterWork() async throws {
+    let speech = SpeechStub()
+    let session = SessionStub()
+    let model = Model(listener: speech, idleSeconds: 0.08) { _ in session }
+    model.continuous = true
+    model.hotkey()
+    speech.say("hello")
+    try await settle(model)
+    #expect(model.listening)
+    try await Task.sleep(for: .milliseconds(200))
+    #expect(model.phase == .idle && session.stopped && !speech.active)
+  }
+
+  @Test func oneShotAndTypingNeverReopenMicrophone() async throws {
+    for voice in [true, false] {
+      let speech = SpeechStub()
+      let session = SessionStub()
+      let model = Model(listener: speech) { _ in session }
+      model.continuous = !voice
+      model.open(listening: voice)
+      if voice { speech.say("once") } else { model.submit("once") }
+      try await settle(model)
+      #expect(model.phase == .done && !speech.active && session.stopped)
+      #expect(session.seen == ["once"])
+      model.shutdown()
+    }
+  }
+
+  @Test func frameMustBeFreshAndNewerThanLastAction() {
+    #expect(LiveScreen.usable(8.06, now: 8.1, after: 8))
+    #expect(!LiveScreen.usable(8, now: 8.1, after: 8))
+    #expect(!LiveScreen.usable(8, now: 8.25, after: 7))
+    #expect(!LiveScreen.usable(9, now: 8.25, after: 7))
+  }
+}

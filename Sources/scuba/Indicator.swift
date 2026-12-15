@@ -70,7 +70,7 @@ struct Overlay: View {
         .zIndex(1)
         if model.phase != .idle { pill }
       }
-      if model.phase == .listening && !model.words.isEmpty {
+      if model.listening && !model.words.isEmpty {
         Text(model.words).lineLimit(2).truncationMode(.head)
           .frame(maxWidth: 310).cardStyle()
       }
@@ -104,12 +104,20 @@ struct Overlay: View {
         Button { model.pickRegion() } label: { Image(systemName: "viewfinder") }
           .help("Select part of the screen")
       } else {
+        if model.listening && model.phase == .working {
+          Image(systemName: "mic.fill").foregroundStyle(.blue)
+            .accessibilityLabel("Listening for another request")
+        }
         Text(model.status)
           .lineLimit(1).truncationMode(.tail)
           .frame(maxWidth: 310, alignment: .leading)
           .contentShape(Rectangle())
           .onTapGesture { model.typeInstead() }
           .accessibilityAddTraits(.updatesFrequently)
+      }
+      if !model.pending.isEmpty {
+        Text("\(model.pending.count) queued")
+          .font(.caption.monospacedDigit()).foregroundStyle(.secondary)
       }
       if let region = model.region {
         Text("\(Int(region.width))×\(Int(region.height))").font(.caption.monospacedDigit())

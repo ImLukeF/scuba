@@ -1,0 +1,248 @@
+import Foundation
+import Combine
+
+@MainActor
+final class Model: ObservableObject {
+  enum Phase { case idle, listening, typing, picking, working, done }
+
+  @Published private(set) var phase: Phase = .idle
+  @Published var words = ""
+  @Published private(set) var answer: String?
+  @Published private(set) var region: Region?
+  @Published private(set) var status = ""
+  @Published private(set) var listening = false
+  @Published private(set) var pending: [String] = []
+  @Published var continuous: Bool {
+    didSet { if !continuous && listening && phase == .working { stopVoice() } }
+  }
+  var show: (() -> Void)?
+  var hide: (() -> Void)?
+  var renderCards: (([ScreenCard]) -> Void)?
+  private var placedCards: [ScreenCard] = [] {
+    didSet { if oldValue != placedCards { renderCards?(placedCards) } }
+  }
+  private let listener: VoiceInput
+  private let makeSession: (EngineName) -> TaskSession
+  private let idleSeconds: TimeInterval
+  private var session: TaskSession?
+  private var engineName = Config.load().engineName
+  private var work: Task<Outcome, Never>?
+  private var timer: Timer?
+  private var turn = 0
+
+  init(listener: VoiceInput? = nil, idleSeconds: TimeInterval = 30,
+       makeSession: @escaping (EngineName) -> TaskSession = { MacSession($0) }) {
+    self.listener = listener ?? Listener()
+    self.makeSession = makeSession
+    self.idleSeconds = idleSeconds
+    continuous = UserDefaults.standard.object(forKey: "continuousVoice") as? Bool ?? true
+    self.listener.onWords = { [weak self] words in
+      guard let self, self.listening else { return }
+      self.words = words
+      if self.phase == .listening { self.scheduleClose(after: self.idleSeconds) }
+    }
+    self.listener.onEnd = { [weak self] words in self?.heard(words) }
+    self.listener.onProblem = { [weak self] problem in
+      guard let self, self.listening else { return }
+      self.stopVoice()
+      if self.phase != .working { self.typeInstead() }
+      self.answer = problem
+    }
+  }
+
+  func hotkey() {
+    guard phase != .picking else { return }
+    if listening {
+      if words.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { escape() }
+      else { listener.finishPhrase() }
+    } else if phase != .working {
+      open(listening: true)
+    }
+  }
+
+  func open(listening voice: Bool, region selection: Region? = nil) {
+    guard phase != .working, phase != .picking else { return }
+    timer?.invalidate()
+    if phase != .listening && phase != .typing { region = selection }
+    stopVoice()
+    if !voice { session?.pauseCapture() }
+    changeEngine()
+    if session == nil { session = makeSession(engineName) }
+    placedCards = []
+    answer = nil
+    status = voice ? "Listening" : ""
+    phase = voice ? .listening : .typing
+    listening = voice
+    show?()
+    if voice {
+      scheduleClose(after: idleSeconds)
+      listener.start()
+    }
+  }
+
+  func changeEngine() {
+    let selected = Config.load().engineName
+    guard selected != engineName else { return }
+    if phase == .working { escape() } else { endSession() }
+    engineName = selected
+    if phase == .listening || phase == .typing { session = makeSession(selected) }
+  }
+
+  func typeInstead() {
+    guard phase == .listening || phase == .done else { return }
+    if phase == .done { open(listening: false); return }
+    let draft = words
+    stopVoice()
+    session?.pauseCapture()
+    words = draft
+    timer?.invalidate()
+    phase = .typing
+    show?()
+  }
+
+  func submit(_ text: String) {
+    let task = text.trimmingCharacters(in: .whitespacesAndNewlines)
+    guard !task.isEmpty, phase == .typing else { return }
+    _ = start(task, name: engineName, app: nil, selection: region)
+  }
+
+  private func heard(_ raw: String) {
+    guard listening, phase == .listening || phase == .working else { return }
+    let task = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+    words = ""
+    guard !task.isEmpty else { return }
+    if !continuous { stopVoice() }
+    if phase == .working { pending.append(task); return }
+    _ = start(task, name: engineName, app: nil, selection: region)
+  }
+
+  func start(_ task: String, name: EngineName, app: String?, selection: Region?,
+             report: ((String) -> Void)? = nil) -> Task<Outcome, Never>? {
+    guard work == nil, phase != .picking else { return nil }
+    if report != nil {
+      guard phase == .idle || phase == .done else { return nil }
+      endSession()
+    }
+    if session == nil { session = makeSession(name) }
+    guard let active = session else { return nil }
+    timer?.invalidate()
+    if !listening { region = nil; words = "" }
+    placedCards = []
+    answer = nil
+    status = "Looking"
+    phase = .working
+    turn += 1
+    let id = turn
+    show?()
+    let job = Task { [weak self] in
+      let outcome = await active.execute(task, app: app, region: selection, present: { [weak self] cards in
+        guard let self, self.turn == id, !Task.isCancelled else { return }
+        self.placedCards = cards
+      }) { message in
+        report?(message)
+        Task { @MainActor [weak self] in
+          guard let self, self.turn == id, self.phase == .working,
+                self.work?.isCancelled != true, !message.isEmpty else { return }
+          self.status = message
+        }
+      }
+      self?.finish(outcome, showResult: report == nil)
+      return outcome
+    }
+    work = job
+    return job
+  }
+
+  private func finish(_ outcome: Outcome, showResult: Bool) {
+    let stopped = work?.isCancelled == true
+    work = nil
+    if stopped || !outcome.ok {
+      stopVoice()
+      placedCards = []
+    }
+    answer = !showResult || stopped || outcome.result.isEmpty || !placedCards.isEmpty ? nil : outcome.result
+    if listening {
+      if !pending.isEmpty {
+        let next = pending.removeFirst()
+        _ = start(next, name: engineName, app: nil, selection: region)
+        return
+      }
+      phase = .listening
+      status = "Listening"
+      scheduleClose(after: idleSeconds)
+    } else {
+      endSession()
+      region = nil
+      status = stopped ? "Stopped" : (outcome.ok ? "Done" : "Couldn’t finish")
+      phase = .done
+      scheduleClose(after: answer == nil && placedCards.isEmpty ? 2 : 30)
+    }
+  }
+
+  private func scheduleClose(after seconds: TimeInterval) {
+    timer?.invalidate()
+    timer = Timer.scheduledTimer(withTimeInterval: seconds, repeats: false) { [weak self] fired in
+      MainActor.assumeIsolated {
+        guard let self, self.timer === fired, self.work == nil else { return }
+        self.close()
+      }
+    }
+  }
+
+  private func stopVoice() {
+    listening = false
+    listener.cancel()
+    words = ""
+    pending.removeAll()
+  }
+
+  private func endSession() {
+    session?.close()
+    session = nil
+  }
+
+  private func close() {
+    timer?.invalidate()
+    stopVoice()
+    endSession()
+    placedCards = []
+    answer = nil
+    status = ""
+    region = nil
+    phase = .idle
+    show?()
+  }
+
+  func escape() {
+    if let work {
+      guard !work.isCancelled else { return }
+      stopVoice()
+      placedCards = []
+      status = "Stopping"
+      work.cancel()
+      session?.pauseCapture()
+      tripTakeover(reason: "escape")
+    } else {
+      close()
+    }
+  }
+
+  func shutdown() {
+    work?.cancel()
+    timer?.invalidate()
+    stopVoice()
+    endSession()
+  }
+
+  func pickRegion() {
+    guard phase != .working, phase != .picking else { return }
+    close()
+    phase = .picking
+    hide?()
+    RegionPicker.shared.pick { [weak self] region in
+      guard let self else { return }
+      self.close()
+      if let region { self.open(listening: true, region: region) }
+    }
+  }
+}

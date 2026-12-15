@@ -1,170 +1,6 @@
 import AppKit
 import SwiftUI
 
-@MainActor
-final class Model: ObservableObject {
-  enum Phase { case idle, listening, typing, picking, working, done }
-
-  @Published private(set) var phase: Phase = .idle
-  @Published var words = ""
-  @Published private(set) var answer: String?
-  @Published private(set) var region: Region?
-  @Published private(set) var status = ""
-  var engineName: EngineName = Config.load().engineName
-  var show: (() -> Void)?
-  var hide: (() -> Void)?
-  var renderCards: (([ScreenCard]) -> Void)?
-  private var placedCards: [ScreenCard] = [] {
-    didSet { if oldValue != placedCards { renderCards?(placedCards) } }
-  }
-
-  private let listener = Listener()
-  private var work: Task<Outcome, Never>?
-  private var hideTimer: Timer?
-
-  init() {
-    listener.onWords = { [weak self] words in self?.words = words }
-    listener.onEnd = { [weak self] words in
-      guard let self, self.phase == .listening else { return }
-      let said = words.trimmingCharacters(in: .whitespacesAndNewlines)
-      if said.isEmpty { self.typeInstead() } else { self.submit(said) }
-    }
-    listener.onProblem = { [weak self] problem in
-      guard let self, self.phase == .listening else { return }
-      self.typeInstead()
-      self.answer = problem
-    }
-  }
-
-  func hotkey() {
-    switch phase {
-    case .idle, .done, .typing: open(listening: true)
-    case .listening: listener.stop()
-    case .working, .picking: break
-    }
-  }
-
-  func open(listening: Bool) {
-    guard phase != .working, phase != .picking else { return }
-    hideTimer?.invalidate()
-    listener.cancel()
-    engineName = Config.load().engineName
-    words = ""
-    placedCards = []
-    answer = nil
-    status = listening ? "Listening" : ""
-    phase = listening ? .listening : .typing
-    show?()
-    let brain = engine(engineName)
-    Task.detached { brain.warm(system: loopSystem) }
-    if listening { listener.start() }
-  }
-
-  func typeInstead() {
-    guard phase == .listening || phase == .done else { return }
-    if phase == .done { open(listening: false); return }
-    listener.cancel()
-    phase = .typing
-    show?()
-  }
-
-  func submit(_ text: String) {
-    let task = text.trimmingCharacters(in: .whitespacesAndNewlines)
-    guard !task.isEmpty, phase == .typing || phase == .listening else { return }
-    listener.cancel()
-    _ = start(task, name: engineName, app: nil, selection: region)
-  }
-
-  func start(_ task: String, name: EngineName, app: String?, selection: Region?,
-             report: ((String) -> Void)? = nil) -> Task<Outcome, Never>? {
-    guard phase != .working && phase != .picking else { return nil }
-    if report != nil && (phase == .typing || phase == .listening) { return nil }
-    begin()
-    let job = Task { [weak self] in
-      let outcome = await runTask(task, engineName: name, app: app, region: selection,
-        exclude: overlayWindowIDs, present: { [weak self] cards in
-          guard let self, self.phase == .working, !Task.isCancelled else { return }
-          self.placedCards = cards
-        }) { status in
-        report?(status)
-        Task { @MainActor [weak self] in self?.update(status) }
-      }
-      self?.finish(outcome, showResult: report == nil)
-      return outcome
-    }
-    work = job
-    return job
-  }
-
-  func begin() {
-    hideTimer?.invalidate()
-    region = nil
-    words = ""
-    placedCards = []
-    answer = nil
-    status = "Looking"
-    phase = .working
-    show?()
-  }
-
-  func update(_ text: String) {
-    guard phase == .working, !text.isEmpty, work?.isCancelled != true else { return }
-    status = text
-  }
-
-  func finish(_ outcome: Outcome, showResult: Bool = true) {
-    guard phase == .working else { return }
-    let stopped = work?.isCancelled == true
-    work = nil
-    status = stopped ? "Stopped" : (outcome.ok ? "Done" : "Couldn’t finish")
-    if stopped || !outcome.ok { placedCards = [] }
-    answer = !showResult || stopped || outcome.result.isEmpty || !placedCards.isEmpty ? nil : outcome.result
-    phase = .done
-    hideTimer = Timer.scheduledTimer(withTimeInterval: answer == nil && placedCards.isEmpty ? 2 : 30, repeats: false) { [weak self] _ in
-      Task { @MainActor in if self?.phase == .done { self?.close() } }
-    }
-  }
-
-  func close() {
-    hideTimer?.invalidate()
-    listener.cancel()
-    words = ""
-    placedCards = []
-    answer = nil
-    status = ""
-    region = nil
-    phase = .idle
-    show?()
-  }
-
-  func escape() {
-    if phase == .working {
-      placedCards = []
-      status = "Stopping"
-      work?.cancel()
-      tripTakeover(reason: "escape")
-    } else {
-      close()
-    }
-  }
-
-  func pickRegion() {
-    guard phase != .working, phase != .picking else { return }
-    hideTimer?.invalidate()
-    listener.cancel()
-    phase = .picking
-    hide?()
-    RegionPicker.shared.pick { [weak self] region in
-      guard let self else { return }
-      self.close()
-      if let region {
-        self.region = region
-        self.open(listening: true)
-      }
-    }
-  }
-}
-
 // MARK: - Windows
 
 /// A panel that takes typing without bringing Scuba to the front, like Spotlight.
@@ -399,8 +235,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
       DispatchQueue.main.async {
         guard let self else { return }
         if kind == "hotkey" { self.model.hotkey() }
-        if kind == "takeover", self.model.phase == .working { self.model.escape() }
+        if kind == "takeover", isTakeoverTripped() { self.model.escape() }
       }
+    }
+    for event in [NSWorkspace.willSleepNotification, NSWorkspace.screensDidSleepNotification,
+                  NSWorkspace.sessionDidResignActiveNotification] {
+      NSWorkspace.shared.notificationCenter.addObserver(self, selector: #selector(suspendSession(_:)), name: event, object: nil)
     }
     _ = startHotkey()
     makeMenu()
@@ -408,7 +248,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     if !AXIsProcessTrusted() || !CGPreflightScreenCaptureAccess() { askPermissions() }
   }
 
+  @objc private func suspendSession(_ notification: Notification) {
+    if model.listening || model.phase == .working { model.escape() }
+  }
+
   func applicationWillTerminate(_ notification: Notification) {
+    NSWorkspace.shared.notificationCenter.removeObserver(self)
+    model.shutdown()
     server.stop()
     stopEngines()
   }
@@ -422,7 +268,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     status = item
   }
 
-  @objc func ask() { model.open(listening: true) }
+  @objc func ask() { model.hotkey() }
+  @objc func toggleContinuous() {
+    model.continuous.toggle()
+    UserDefaults.standard.set(model.continuous, forKey: "continuousVoice")
+  }
   @objc func askType() { model.open(listening: false) }
   @objc func askRegion() { model.pickRegion() }
   @objc func quit() { NSApp.terminate(nil) }
@@ -432,7 +282,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     var config = Config.load()
     config.engine = name
     config.save()
-    model.engineName = config.engineName
+    model.changeEngine()
   }
 
   @objc func askPermissions() {
@@ -458,6 +308,9 @@ extension AppDelegate: NSMenuDelegate {
   func menuNeedsUpdate(_ menu: NSMenu) {
     menu.removeAllItems()
     let config = Config.load()
+    let continuous = menu.addItem(withTitle: "Continuous Voice", action: #selector(toggleContinuous), keyEquivalent: "")
+    continuous.target = self
+    continuous.state = model.continuous ? .on : .off
     menu.addItem(withTitle: "Ask (tap Right Option)", action: #selector(ask), keyEquivalent: "").target = self
     menu.addItem(withTitle: "Type a Request", action: #selector(askType), keyEquivalent: "").target = self
     menu.addItem(withTitle: "Ask About Part of the Screen", action: #selector(askRegion), keyEquivalent: "").target = self

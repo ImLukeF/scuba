@@ -14,7 +14,7 @@ import UniformTypeIdentifiers
 
 // MARK: - Output
 
-/// Events from the Mac (hotkey, takeover, stream stopped). The app sets this.
+/// Events from the Mac (hotkey, takeover). The app sets this.
 var onMacEvent: (([String: Any]) -> Void)?
 
 func emit(_ object: [String: Any]) {
@@ -927,24 +927,6 @@ func ensureHudWindowOnMain(for displayBounds: CGRect) -> (NSWindow, HUDView, CGW
   return (win, view, wid)
 }
 
-/// Ensures the transparent HUD window exists and is registered with WindowServer so SCStream excludes its windowID from frame 1.
-func prepareHudForStream(displayBounds: CGRect) -> CGWindowID {
-  onMain {
-    hudGeneration &+= 1
-    hudFadeTimer?.cancel()
-    hudFadeTimer = nil
-    let (win, view, _) = ensureHudWindowOnMain(for: displayBounds)
-    view.target = nil
-    view.label = nil
-    view.needsDisplay = true
-    win.alphaValue = 1.0
-    win.orderFrontRegardless()
-    let wid = win.windowNumber > 0 ? CGWindowID(win.windowNumber) : 0
-    setHudState(id: wid, visible: true)
-    return wid
-  }
-}
-
 func hudHighlightOnMain(target: HUDTarget, on displayBounds: CGRect, label: String?, durationMs: Int) -> CGWindowID {
   hudGeneration &+= 1
   let gen = hudGeneration
@@ -971,10 +953,6 @@ func hudHighlightOnMain(target: HUDTarget, on displayBounds: CGRect, label: Stri
   win.orderFrontRegardless()
   let wid = win.windowNumber > 0 ? CGWindowID(win.windowNumber) : 0
   setHudState(id: wid, visible: true)
-
-  if #available(macOS 14.0, *) {
-    ensureStreamExcludesHud(wid)
-  }
 
   if durationMs > 0 {
     let item = DispatchWorkItem {
@@ -1029,56 +1007,7 @@ func hudHighlightCommand(_ args: [String: Any]) throws -> [String: Any] {
   return ["shown": true, "windowId": Int(wid), "x": round1(pt.x), "y": round1(pt.y)]
 }
 
-// MARK: - Warm SCStream continuous live screen stream
-
-var streamActive = false
-var latestStreamShot: (Capture, CGRect, Date)?
-var streamExcludeWindowIDs: Set<CGWindowID> = []
-var activeStreamSession: AnyObject?
-let streamQueue = DispatchQueue(label: "scuba.stream", qos: .userInteractive)
-
-func isStreamActive() -> Bool {
-  stateLock.lock()
-  let active = streamActive
-  stateLock.unlock()
-  return active
-}
-
-func freshStreamShot(for displayBounds: CGRect, exclude: Set<CGWindowID>) -> Capture? {
-  stateLock.lock()
-  defer { stateLock.unlock() }
-  guard streamActive, let (shot, bounds, at) = latestStreamShot else { return nil }
-  guard bounds == displayBounds, Date().timeIntervalSince(at) < 1.0 else { return nil }
-  guard exclude.isSubset(of: streamExcludeWindowIDs) else { return nil }
-  return shot
-}
-
-func sampleLuma32x18(_ pixelBuffer: CVPixelBuffer) -> [UInt8]? {
-  CVPixelBufferLockBaseAddress(pixelBuffer, .readOnly)
-  defer { CVPixelBufferUnlockBaseAddress(pixelBuffer, .readOnly) }
-  guard let base = CVPixelBufferGetBaseAddress(pixelBuffer) else { return nil }
-  let width = CVPixelBufferGetWidth(pixelBuffer)
-  let height = CVPixelBufferGetHeight(pixelBuffer)
-  let bytesPerRow = CVPixelBufferGetBytesPerRow(pixelBuffer)
-  guard width > 0, height > 0 else { return nil }
-  let cols = 32
-  let rows = 18
-  var luma = [UInt8](repeating: 0, count: cols * rows)
-  let ptr = base.assumingMemoryBound(to: UInt8.self)
-  for r in 0..<rows {
-    let py = min(height - 1, (r * height + height / 2) / rows)
-    let rowPtr = ptr.advanced(by: py * bytesPerRow)
-    for c in 0..<cols {
-      let px = min(width - 1, (c * width + width / 2) / cols)
-      let offset = px * 4
-      let b = Int(rowPtr[offset])
-      let g = Int(rowPtr[offset + 1])
-      let red = Int(rowPtr[offset + 2])
-      luma[r * cols + c] = UInt8((77 * red + 150 * g + 29 * b) >> 8)
-    }
-  }
-  return luma
-}
+// MARK: - Screen reading
 
 func encodePixelBufferJPEG(_ pixelBuffer: CVPixelBuffer, quality: Double) -> Capture? {
   CVPixelBufferLockBaseAddress(pixelBuffer, .readOnly)
@@ -1106,411 +1035,10 @@ func encodePixelBufferJPEG(_ pixelBuffer: CVPixelBuffer, quality: Double) -> Cap
   return Capture(jpeg: data as Data, width: image.width, height: image.height)
 }
 
-@available(macOS 14.0, *)
-final class ScreenStreamSession: NSObject, SCStreamOutput, SCStreamDelegate {
-  let targetDisplay: Display
-  let fps: Double
-  let width: Int
-  let height: Int
-  let quality: Double
-  let threshold: Double
-  let maxElements: Int
-  let emitFrames: Bool
-  let userExclude: Set<CGWindowID>
-  var excludedHudID: CGWindowID
-  var stream: SCStream?
-
-  private var stopped = false
-  private var busy = false
-  private let frameLock = NSLock()
-
-  private var lastEmittedLuma: [UInt8]?
-  private var lastEmittedAt: Date?
-  private var lastFrontPID: pid_t = 0
-  private var lastFrontWindowTitle: String = ""
-  private var lastAXWalkAt: Date?
-  private var cachedElements: [[String: Any]] = []
-
-  init(
-    display: Display,
-    fps: Double,
-    width: Int,
-    height: Int,
-    quality: Double,
-    threshold: Double,
-    maxElements: Int,
-    emitFrames: Bool,
-    userExclude: Set<CGWindowID>,
-    excludedHudID: CGWindowID
-  ) {
-    self.targetDisplay = display
-    self.fps = fps
-    self.width = width
-    self.height = height
-    self.quality = quality
-    self.threshold = threshold
-    self.maxElements = maxElements
-    self.emitFrames = emitFrames
-    self.userExclude = userExclude
-    self.excludedHudID = excludedHudID
-  }
-
-  func start() throws {
-    let content = try shareableContent(fresh: true)
-    guard let scDisplay = content.displays.first(where: { $0.displayID == targetDisplay.id }) else {
-      throw fail("That display isn't available.")
-    }
-    var allExclude = userExclude
-    if excludedHudID != 0 { allExclude.insert(excludedHudID) }
-    let filter = SCContentFilter(display: scDisplay, excludingWindows: content.windows.filter { allExclude.contains($0.windowID) })
-    let config = SCStreamConfiguration()
-    config.width = width
-    config.height = height
-    config.minimumFrameInterval = CMTime(seconds: 1.0 / fps, preferredTimescale: 600)
-    config.showsCursor = true
-    config.pixelFormat = kCVPixelFormatType_32BGRA
-    config.colorSpaceName = CGColorSpace.sRGB
-    config.queueDepth = 3
-
-    let scStream = SCStream(filter: filter, configuration: config, delegate: self)
-    try scStream.addStreamOutput(self, type: .screen, sampleHandlerQueue: streamQueue)
-    let done = DispatchSemaphore(value: 0)
-    var problem: Error?
-    scStream.startCapture { error in
-      problem = error
-      done.signal()
-    }
-    if done.wait(timeout: .now() + 4) == .timedOut {
-      throw fail("Starting the screen stream timed out.")
-    }
-    if let problem {
-      throw fail("Couldn't start screen stream: \(problem.localizedDescription)")
-    }
-    self.stream = scStream
-  }
-
-  func updateExcludedHud(_ hudID: CGWindowID) {
-    guard hudID != 0 else { return }
-    frameLock.lock()
-    let alreadyExcluded = (excludedHudID == hudID) || stopped
-    if !alreadyExcluded { excludedHudID = hudID }
-    let scStream = stream
-    frameLock.unlock()
-    guard !alreadyExcluded, let scStream else { return }
-    streamQueue.async { [weak self] in
-      guard let self else { return }
-      guard let content = try? shareableContent(fresh: true),
-        let scDisplay = content.displays.first(where: { $0.displayID == self.targetDisplay.id })
-      else { return }
-      var allExclude = self.userExclude
-      allExclude.insert(hudID)
-      let filter = SCContentFilter(display: scDisplay, excludingWindows: content.windows.filter { allExclude.contains($0.windowID) })
-      scStream.updateContentFilter(filter) { _ in }
-    }
-  }
-
-  func stop() {
-    frameLock.lock()
-    if stopped {
-      frameLock.unlock()
-      return
-    }
-    stopped = true
-    let scStream = stream
-    stream = nil
-    frameLock.unlock()
-
-    guard let scStream else { return }
-    let done = DispatchSemaphore(value: 0)
-    scStream.stopCapture { _ in done.signal() }
-    _ = done.wait(timeout: .now() + 2)
-  }
-
-  func stream(_ stream: SCStream, didStopWithError error: Error) {
-    frameLock.lock()
-    let wasStopped = stopped
-    stopped = true
-    self.stream = nil
-    frameLock.unlock()
-    if wasStopped { return }
-
-    stateLock.lock()
-    if activeStreamSession === self {
-      streamActive = false
-      latestStreamShot = nil
-      streamExcludeWindowIDs = []
-      activeStreamSession = nil
-    }
-    stateLock.unlock()
-    emit(["event": "stream_stopped", "error": error.localizedDescription])
-  }
-
-  func stream(_ stream: SCStream, didOutputSampleBuffer sampleBuffer: CMSampleBuffer, of type: SCStreamOutputType) {
-    guard type == .screen else { return }
-    if let attachments = CMSampleBufferGetSampleAttachmentsArray(sampleBuffer, createIfNecessary: false) as? [[SCStreamFrameInfo: Any]],
-      let statusRaw = attachments.first?[.status] as? Int,
-      let status = SCFrameStatus(rawValue: statusRaw),
-      status != .complete
-    {
-      return
-    }
-    guard let pixelBuffer = CMSampleBufferGetImageBuffer(sampleBuffer) else { return }
-
-    frameLock.lock()
-    if stopped || busy {
-      frameLock.unlock()
-      return
-    }
-    busy = true
-    frameLock.unlock()
-    defer {
-      frameLock.lock()
-      busy = false
-      frameLock.unlock()
-    }
-
-    autoreleasepool {
-      processFrame(pixelBuffer)
-    }
-  }
-
-  private func processFrame(_ pixelBuffer: CVPixelBuffer) {
-    let now = Date()
-    guard let luma = sampleLuma32x18(pixelBuffer) else { return }
-
-    let mad: Double
-    if let prev = lastEmittedLuma, prev.count == luma.count {
-      var diffSum = 0
-      for i in 0..<luma.count {
-        diffSum += abs(Int(luma[i]) - Int(prev[i]))
-      }
-      mad = Double(diffSum) / Double(luma.count) / 255.0
-    } else {
-      mad = 1.0
-    }
-
-    // Default cache-only mode keeps latestStreamShot warm in memory (<5ms read_screen)
-    // without walking AX or serializing unused base64 screen_frame JSON to stdout.
-    if !emitFrames {
-      stateLock.lock()
-      let existing = latestStreamShot
-      stateLock.unlock()
-      let stale = existing == nil || now.timeIntervalSince(existing!.2) > 0.5
-      if stale || mad > (1.0 / 255.0) {
-        if let cap = encodePixelBufferJPEG(pixelBuffer, quality: quality) {
-          stateLock.lock()
-          if streamActive { latestStreamShot = (cap, targetDisplay.bounds, now) }
-          stateLock.unlock()
-          lastEmittedLuma = luma
-          lastEmittedAt = now
-        }
-      } else if let existing {
-        stateLock.lock()
-        if streamActive { latestStreamShot = (existing.0, existing.1, now) }
-        stateLock.unlock()
-      }
-      return
-    }
-
-    let frontApp = frontmost()
-    let frontPID = frontApp?.processIdentifier ?? 0
-    var frontWindow: AXUIElement?
-    var frontWindowTitle = ""
-    if let app = frontApp {
-      frontWindow = mainWindow(of: app.processIdentifier)
-      if let frontWindow {
-        frontWindowTitle = axString(ax(frontWindow, kAXTitleAttribute)) ?? ""
-      }
-    }
-
-    let frameChanged = (lastEmittedLuma == nil) || (mad > threshold)
-    let appOrWindowChanged = (frontPID != lastFrontPID) || (frontWindowTitle != lastFrontWindowTitle)
-    let heartbeatDue = (lastEmittedAt == nil) || (now.timeIntervalSince(lastEmittedAt!) > 6.0)
-    let shouldEmit = frameChanged || appOrWindowChanged || heartbeatDue
-
-    // Keep latestStreamShot warm in memory (<1 s fresh) so read_screen returns in <5 ms.
-    var encoded: Capture?
-    if shouldEmit {
-      encoded = encodePixelBufferJPEG(pixelBuffer, quality: quality)
-      if let cap = encoded {
-        stateLock.lock()
-        if streamActive { latestStreamShot = (cap, targetDisplay.bounds, now) }
-        stateLock.unlock()
-      }
-    } else {
-      stateLock.lock()
-      let existing = latestStreamShot
-      stateLock.unlock()
-      let stale = existing == nil || now.timeIntervalSince(existing!.2) > 0.5
-      if stale || mad > (1.0 / 255.0) {
-        if let cap = encodePixelBufferJPEG(pixelBuffer, quality: quality) {
-          stateLock.lock()
-          if streamActive { latestStreamShot = (cap, targetDisplay.bounds, now) }
-          stateLock.unlock()
-        }
-      } else if let existing {
-        stateLock.lock()
-        if streamActive { latestStreamShot = (existing.0, existing.1, now) }
-        stateLock.unlock()
-      }
-      return
-    }
-
-    guard let cap = encoded else { return }
-
-    // Update lastShot before building elements so element x/y coordinates align with this frame.
-    setLastShot((targetDisplay.bounds, cap.width, cap.height))
-
-    let needAXWalk = appOrWindowChanged || lastAXWalkAt == nil || (frameChanged && now.timeIntervalSince(lastAXWalkAt!) >= 2.5)
-    var elementsChanged = false
-    if needAXWalk {
-      if let app = frontApp {
-        _ = wakeAccessibility(app)
-        let collected = frontWindow.map { collect(window: $0, limit: maxElements, budget: 0.25) } ?? CollectResult(elements: [], text: [])
-        let (nextRefs, nextElements) = buildElements(collected.elements)
-        setRefs(nextRefs)
-        cachedElements = nextElements
-      } else {
-        setRefs([:])
-        cachedElements = []
-      }
-      lastAXWalkAt = now
-      elementsChanged = true
-    }
-
-    lastEmittedLuma = luma
-    lastEmittedAt = now
-    lastFrontPID = frontPID
-    lastFrontWindowTitle = frontWindowTitle
-
-    emit([
-      "event": "screen_frame",
-      "jpeg": cap.jpeg.base64EncodedString(),
-      "width": cap.width,
-      "height": cap.height,
-      "display": displayJSON(targetDisplay),
-      "app": frontApp.map(appJSON) ?? ["name": "", "bundleId": "", "pid": 0],
-      "window": frontWindowTitle,
-      "elements": cachedElements,
-      "elementsChanged": elementsChanged,
-    ])
-  }
-}
-
-@available(macOS 14.0, *)
-func ensureStreamExcludesHud(_ hudID: CGWindowID) {
-  stateLock.lock()
-  let session = activeStreamSession as? ScreenStreamSession
-  stateLock.unlock()
-  session?.updateExcludedHud(hudID)
-}
-
-func startStream(_ args: [String: Any]) throws -> [String: Any] {
-  guard #available(macOS 14.0, *) else { throw fail("Screen streaming needs macOS 14 or later.") }
-  // Cleanly stop any previous stream first.
-  _ = stopStream(disarmTakeover: false, clearHud: false)
-
-  let list = displays()
-  var chosen = list.first
-  if let index = (args["display"] as? NSNumber)?.intValue, let d = list.first(where: { $0.index == index }) {
-    chosen = d
-  }
-  guard let target = chosen else { throw fail("No display found.") }
-
-  let rawFps = (args["fps"] as? NSNumber)?.doubleValue ?? 1.5
-  let fps = min(max(rawFps, 0.5), 4.0)
-  let maxSide = min(max((args["maxSide"] as? NSNumber)?.intValue ?? 1280, 320), 3840)
-  let quality = min(max((args["quality"] as? NSNumber)?.doubleValue ?? 0.65, 0.1), 0.95)
-  let rawThreshold = (args["threshold"] as? NSNumber)?.doubleValue ?? (3.0 / 255.0)
-  let threshold = rawThreshold > 1.0 ? rawThreshold / 255.0 : max(0.0, rawThreshold)
-  let maxElements = min(max((args["maxElements"] as? NSNumber)?.intValue ?? 160, 20), 400)
-  let emitFrames = (args["emitFrames"] as? Bool) ?? false
-  let exclude = Set((args["excludeWindowIds"] as? [Int] ?? []).map { CGWindowID($0) })
-
-  let scale = min(1, CGFloat(maxSide) / max(target.bounds.width, target.bounds.height))
-  let width = max(2, Int((target.bounds.width * scale).rounded()))
-  let height = max(2, Int((target.bounds.height * scale).rounded()))
-
-  // Prepare transparent HUD window so its CGWindowID is known and excluded from SCStream from the very first frame.
-  let hudID = prepareHudForStream(displayBounds: target.bounds)
-  var allExclude = exclude
-  if hudID != 0 { allExclude.insert(hudID) }
-
-  let session = ScreenStreamSession(
-    display: target,
-    fps: fps,
-    width: width,
-    height: height,
-    quality: quality,
-    threshold: threshold,
-    maxElements: maxElements,
-    emitFrames: emitFrames,
-    userExclude: exclude,
-    excludedHudID: hudID
-  )
-
-  stateLock.lock()
-  streamActive = true
-  latestStreamShot = nil
-  streamExcludeWindowIDs = allExclude
-  activeStreamSession = session
-  stateLock.unlock()
-
-  do {
-    try session.start()
-  } catch {
-    stateLock.lock()
-    if activeStreamSession === session {
-      streamActive = false
-      latestStreamShot = nil
-      streamExcludeWindowIDs = []
-      activeStreamSession = nil
-    }
-    stateLock.unlock()
-    hudClear()
-    throw error
-  }
-
-  // Hide the empty HUD window until a highlight is drawn; SCContentFilter continues excluding its windowID.
-  hudClear()
-
-  // Automatically arm human takeover while live streaming is active.
-  let takeover = startTakeover()
-
-  return [
-    "streaming": true,
-    "display": displayJSON(target),
-    "fps": fps,
-    "width": width,
-    "height": height,
-    "hudWindowId": Int(hudID),
-    "takeover": takeover,
-  ]
-}
-
-@discardableResult
-func stopStream(disarmTakeover: Bool = true, clearHud: Bool = true) -> [String: Any] {
-  stateLock.lock()
-  let sessionObj = activeStreamSession
-  streamActive = false
-  latestStreamShot = nil
-  streamExcludeWindowIDs = []
-  activeStreamSession = nil
-  stateLock.unlock()
-
-  if #available(macOS 14.0, *), let session = sessionObj as? ScreenStreamSession {
-    session.stop()
-  }
-  if clearHud { hudClear() }
-  if disarmTakeover { _ = stopTakeover() }
-  return ["stopped": true]
-}
-
-func readScreen(_ args: [String: Any]) throws -> [String: Any] {
+func readScreen(_ args: [String: Any], live: LiveScreen? = nil, region: Region? = nil) throws -> [String: Any] {
   let started = DispatchTime.now()
   let exclude = Set((args["excludeWindowIds"] as? [Int] ?? []).map { CGWindowID($0) })
-  let wantsImage = (args["image"] as? Bool) ?? true
-  let includeText = (args["includeText"] as? Bool) ?? true
+  let includeText = region == nil && ((args["includeText"] as? Bool) ?? true)
   let maxSide = (args["maxSide"] as? Int) ?? 1280
   let limit = min((args["maxElements"] as? Int) ?? 160, 400)
   let maxTextLines = min(max((args["maxTextLines"] as? Int) ?? 180, 1), 400)
@@ -1569,28 +1097,31 @@ func readScreen(_ args: [String: Any]) throws -> [String: Any] {
   }
   guard let target = chosen else { throw fail("No display found.") }
 
-  // The picture is taken while the tree is walked — or served in <5 ms from the warm live stream when fresh.
+  // The picture is taken while the tree is walked — or served from a fresh frame in this session.
   var shot: Capture?
   var shotProblem: String?
   var captureMs = 0
   var fromStream = false
   let captured = DispatchGroup()
-  if wantsImage {
-    let t = DispatchTime.now()
-    if let warm = freshStreamShot(for: target.bounds, exclude: exclude) {
-      shot = warm
-      captureMs = ms(since: t)
-      fromStream = true
-    } else {
-      captured.enter()
-      DispatchQueue.global(qos: .userInteractive).async {
-        let capStart = DispatchTime.now()
-        do { shot = try capture(target, maxSide: maxSide, quality: (args["quality"] as? Double) ?? 0.72, exclude: exclude) } catch {
-          shotProblem = (error as? Failure)?.message ?? error.localizedDescription
+  let captureStart = DispatchTime.now()
+  if region == nil, let warm = live?.snapshot(on: target) {
+    shot = warm
+    captureMs = ms(since: captureStart)
+    fromStream = true
+  } else {
+    captured.enter()
+    DispatchQueue.global(qos: .userInteractive).async {
+      defer { captured.leave() }
+      do {
+        if let region {
+          shot = try captureRegion(region, maxSide: maxSide, quality: 0.75, exclude: exclude)
+        } else {
+          shot = try capture(target, maxSide: maxSide, quality: (args["quality"] as? Double) ?? 0.72, exclude: exclude)
         }
-        captureMs = ms(since: capStart)
-        captured.leave()
+      } catch {
+        shotProblem = (error as? Failure)?.message ?? error.localizedDescription
       }
+      captureMs = ms(since: captureStart)
     }
   }
 
@@ -1612,23 +1143,24 @@ func readScreen(_ args: [String: Any]) throws -> [String: Any] {
   let axMs = ms(since: axStarted)
   captured.wait()
 
-  if let shot {
-    setLastShot((target.bounds, shot.width, shot.height))
-  } else if !wantsImage && currentLastShot() == nil {
-    setLastShot((target.bounds, Int(target.bounds.width), Int(target.bounds.height)))
-  }
+  if let shot { setLastShot((region ?? target.bounds, shot.width, shot.height)) }
 
-  let (nextRefs, elements) = buildElements(collected.elements)
+  // A selected screenshot must not be accompanied by text from outside it.
+  let visible = region.map { area in
+    collected.elements.filter { !$0.0.frame.isEmpty && area.contains($0.0.frame) }
+  } ?? collected.elements
+  let (nextRefs, elements) = buildElements(visible)
   setRefs(nextRefs)
 
   var out: [String: Any] = [
     "display": displayJSON(target), "displays": list.map(displayJSON),
-    "windows": windowList(exclude: exclude, displayList: list), "elements": elements,
+    "elements": elements,
   ]
+  if region == nil { out["windows"] = windowList(exclude: exclude, displayList: list) }
   if includeText {
     out["text"] = collected.text
   }
-  if let app = targetApp {
+  if region == nil, let app = targetApp {
     var front = appJSON(app)
     if let window, let title = axString(ax(window, kAXTitleAttribute)) { front["window"] = title }
     if let windowFrame { front["windowBounds"] = rectJSON(windowFrame) }
@@ -1875,7 +1407,7 @@ func guiStep(_ action: [String: Any], showHud: Bool) throws -> [String: Any] {
   let button = (action["button"] as? String) ?? "left"
   let count = (action["count"] as? Int) ?? 1
   let label = action["label"] as? String
-  let wantsHud = showHud || (action["hud"] as? Bool == true) || isStreamActive()
+  let wantsHud = showHud || (action["hud"] as? Bool == true)
   switch type {
   case "click_ref":
     let ref = try lookup(action["ref"])
