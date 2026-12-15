@@ -1,123 +1,133 @@
-// What you see: a small pill at the top of the screen that listens (or takes typing), and cards under it that say what
-// Scuba is doing and what it found. Tap Right Option to start; Escape twice stops it mid-task.
 import AppKit
 import SwiftUI
 
-struct Card: Identifiable, Equatable {
-  enum Kind { case working, result, problem }
-  let id = UUID()
-  var text: String
-  var kind: Kind
-}
-
 @MainActor
 final class Model: ObservableObject {
-  enum Phase { case hidden, listening, typing, working, done }
+  enum Phase { case idle, listening, typing, picking, working, done }
 
-  @Published var phase: Phase = .hidden
+  @Published private(set) var phase: Phase = .idle
   @Published var words = ""
-  @Published var cards: [Card] = []
-  @Published var region: Region?
-  @Published var engineName: EngineName = Config.load().engineName
-
-  private let listener = Listener()
-  private var work: Task<Void, Never>?
-  private var hideTimer: Timer?
+  @Published private(set) var answer: String?
+  @Published private(set) var region: Region?
+  @Published private(set) var status = ""
+  var engineName: EngineName = Config.load().engineName
   var show: (() -> Void)?
   var hide: (() -> Void)?
+
+  private let listener = Listener()
+  private var work: Task<Outcome, Never>?
+  private var hideTimer: Timer?
 
   init() {
     listener.onWords = { [weak self] words in self?.words = words }
     listener.onEnd = { [weak self] words in
       guard let self, self.phase == .listening else { return }
       let said = words.trimmingCharacters(in: .whitespacesAndNewlines)
-      if said.isEmpty { self.phase = .typing } else { self.submit(said) }
+      if said.isEmpty { self.typeInstead() } else { self.submit(said) }
     }
     listener.onProblem = { [weak self] problem in
-      guard let self else { return }
-      self.phase = .typing
-      self.cards = [Card(text: problem, kind: .problem)]
+      guard let self, self.phase == .listening else { return }
+      self.typeInstead()
+      self.answer = problem
     }
   }
 
-  /// Right Option: open and listen; while listening, finish now; while working, leave it be.
   func hotkey() {
     switch phase {
-    case .hidden, .done: open(listening: true)
+    case .idle, .done, .typing: open(listening: true)
     case .listening: listener.stop()
-    case .typing: open(listening: true)
-    case .working: break
+    case .working, .picking: break
     }
   }
 
   func open(listening: Bool) {
+    guard phase != .working, phase != .picking else { return }
     hideTimer?.invalidate()
+    listener.cancel()
     engineName = Config.load().engineName
-    engine(engineName).warm(system: loopSystem)
     words = ""
-    if phase == .done || phase == .hidden { cards = [] }
+    answer = nil
+    status = listening ? "Listening" : ""
     phase = listening ? .listening : .typing
     show?()
+    let brain = engine(engineName)
+    Task.detached { brain.warm(system: loopSystem) }
     if listening { listener.start() }
+  }
+
+  func typeInstead() {
+    guard phase == .listening || phase == .done else { return }
+    if phase == .done { open(listening: false); return }
+    listener.cancel()
+    phase = .typing
+    show?()
   }
 
   func submit(_ text: String) {
     let task = text.trimmingCharacters(in: .whitespacesAndNewlines)
-    guard !task.isEmpty else { return }
+    guard !task.isEmpty, phase == .typing || phase == .listening else { return }
     listener.cancel()
-    words = task
-    phase = .working
-    let region = self.region
-    self.region = nil
-    cards = [Card(text: "Looking", kind: .working)]
-    let name = engineName
-    work = Task.detached { [weak self] in
-      let outcome = await runTask(task, engineName: name, region: region, exclude: { overlayWindowIDs() }) { status in
-        Task { @MainActor in self?.update(status) }
-      }
-      await MainActor.run { self?.finish(outcome) }
-    }
+    _ = start(task, name: engineName, app: nil, selection: region)
   }
 
-  private func update(_ status: String) {
-    guard phase == .working, !status.isEmpty else { return }
-    if let last = cards.indices.last, cards[last].kind == .working {
-      if cards[last].text != status {
-        cards[last].kind = .result
-        cards.append(Card(text: status, kind: .working))
+  func start(_ task: String, name: EngineName, app: String?, selection: Region?,
+             report: ((String) -> Void)? = nil) -> Task<Outcome, Never>? {
+    guard phase != .working && phase != .picking else { return nil }
+    if report != nil && (phase == .typing || phase == .listening) { return nil }
+    begin()
+    let job = Task { [weak self] in
+      let outcome = await runTask(task, engineName: name, app: app, region: selection, exclude: overlayWindowIDs) { status in
+        report?(status)
+        Task { @MainActor [weak self] in self?.update(status) }
       }
-    } else {
-      cards.append(Card(text: status, kind: .working))
+      self?.finish(outcome, showResult: report == nil)
+      return outcome
     }
-    cards = Array(cards.suffix(4))
+    work = job
+    return job
   }
 
-  private func finish(_ outcome: Outcome) {
-    work = nil
-    cards.removeAll { $0.kind == .working }
-    cards = Array(cards.suffix(2))
-    cards.append(Card(text: outcome.result, kind: outcome.ok ? .result : .problem))
-    phase = .done
+  func begin() {
     hideTimer?.invalidate()
-    hideTimer = Timer.scheduledTimer(withTimeInterval: 30, repeats: false) { [weak self] _ in
+    region = nil
+    words = ""
+    answer = nil
+    status = "Looking"
+    phase = .working
+    show?()
+  }
+
+  func update(_ text: String) {
+    guard phase == .working, !text.isEmpty, work?.isCancelled != true else { return }
+    status = text
+  }
+
+  func finish(_ outcome: Outcome, showResult: Bool = true) {
+    guard phase == .working else { return }
+    let stopped = work?.isCancelled == true
+    work = nil
+    status = stopped ? "Stopped" : (outcome.ok ? "Done" : "Couldn’t finish")
+    answer = !showResult || stopped || outcome.result.isEmpty ? nil : outcome.result
+    phase = .done
+    hideTimer = Timer.scheduledTimer(withTimeInterval: answer == nil ? 2 : 30, repeats: false) { [weak self] _ in
       Task { @MainActor in if self?.phase == .done { self?.close() } }
     }
   }
 
-  /// Stops whatever is happening and hides.
   func close() {
     hideTimer?.invalidate()
     listener.cancel()
-    work?.cancel()
-    work = nil
-    phase = .hidden
+    words = ""
+    answer = nil
+    status = ""
     region = nil
-    hide?()
+    phase = .idle
+    show?()
   }
 
-  /// Escape: stop the task if one is running, otherwise hide.
   func escape() {
     if phase == .working {
+      status = "Stopping"
       work?.cancel()
       tripTakeover(reason: "escape")
     } else {
@@ -126,126 +136,19 @@ final class Model: ObservableObject {
   }
 
   func pickRegion() {
+    guard phase != .working, phase != .picking else { return }
+    hideTimer?.invalidate()
     listener.cancel()
+    phase = .picking
     hide?()
     RegionPicker.shared.pick { [weak self] region in
       guard let self else { return }
-      self.region = region
-      self.open(listening: true)
-    }
-  }
-}
-
-// MARK: - The look
-
-struct Overlay: View {
-  @ObservedObject var model: Model
-  @FocusState private var focused: Bool
-  @State private var typed = ""
-
-  var body: some View {
-    VStack(spacing: 8) {
-      pill
-      ForEach(model.cards) { card in CardView(card: card) }
-      Spacer(minLength: 0)
-    }
-    .frame(width: 460)
-    .padding(.top, 8)
-    .animation(.easeOut(duration: 0.18), value: model.cards)
-    .onChange(of: model.phase) { _, phase in
-      if phase == .typing { typed = model.words; focused = true }
-    }
-    .onExitCommand { model.escape() }
-  }
-
-  private var pill: some View {
-    HStack(spacing: 10) {
-      Circle()
-        .fill(model.phase == .listening ? Color.red : Color.primary.opacity(0.5))
-        .frame(width: 8, height: 8)
-        .modifier(Pulse(active: model.phase == .listening || model.phase == .working))
-      if model.phase == .typing {
-        TextField("Ask or tell Scuba to do something", text: $typed)
-          .textFieldStyle(.plain)
-          .focused($focused)
-          .onSubmit { model.submit(typed) }
-      } else {
-        Text(pillText)
-          .lineLimit(1)
-          .truncationMode(.head)
-          .foregroundStyle(model.words.isEmpty ? .secondary : .primary)
-          .frame(maxWidth: .infinity, alignment: .leading)
-          .contentShape(Rectangle())
-          .onTapGesture { if model.phase != .working { model.phase = .typing } }
+      self.close()
+      if let region {
+        self.region = region
+        self.open(listening: true)
       }
-      if let region = model.region {
-        Text("\(Int(region.width))×\(Int(region.height))")
-          .font(.caption.monospacedDigit())
-          .padding(.horizontal, 6).padding(.vertical, 2)
-          .background(Capsule().fill(Color.primary.opacity(0.08)))
-      }
-      Button { model.pickRegion() } label: { Image(systemName: "viewfinder") }
-        .buttonStyle(.plain)
-        .help("Ask about part of the screen")
-        .disabled(model.phase == .working)
-      Button { model.escape() } label: {
-        Image(systemName: model.phase == .working ? "stop.fill" : "xmark")
-          .font(.system(size: 10, weight: .semibold))
-          .frame(width: 22, height: 22)
-          .background(Circle().fill(Color.primary.opacity(0.1)))
-      }
-      .buttonStyle(.plain)
-      .help(model.phase == .working ? "Stop (Escape twice)" : "Close")
     }
-    .font(.system(size: 14))
-    .padding(.leading, 14).padding(.trailing, 8).frame(height: 40)
-    .background(Capsule().fill(.regularMaterial))
-    .overlay(Capsule().strokeBorder(Color.primary.opacity(0.08)))
-    .shadow(color: .black.opacity(0.18), radius: 12, y: 4)
-  }
-
-  private var pillText: String {
-    switch model.phase {
-    case .listening: return model.words.isEmpty ? "Listening…" : model.words
-    case .working: return model.words
-    case .done: return model.words.isEmpty ? "Done" : model.words
-    default: return model.words
-    }
-  }
-}
-
-struct CardView: View {
-  let card: Card
-
-  var body: some View {
-    HStack(alignment: .firstTextBaseline, spacing: 10) {
-      if card.kind == .working {
-        Circle().fill(Color.primary.opacity(0.7)).frame(width: 7, height: 7).modifier(Pulse(active: true))
-      }
-      Text(card.text)
-        .font(.system(size: card.kind == .working ? 14 : 15))
-        .foregroundStyle(card.kind == .problem ? .secondary : .primary)
-        .textSelection(.enabled)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .fixedSize(horizontal: false, vertical: true)
-    }
-    .padding(.horizontal, 16).padding(.vertical, 12)
-    .background(RoundedRectangle(cornerRadius: 16, style: .continuous).fill(.regularMaterial))
-    .overlay(RoundedRectangle(cornerRadius: 16, style: .continuous).strokeBorder(Color.primary.opacity(0.08)))
-    .shadow(color: .black.opacity(0.14), radius: 10, y: 3)
-    .transition(.opacity.combined(with: .move(edge: .top)))
-  }
-}
-
-struct Pulse: ViewModifier {
-  let active: Bool
-  @State private var dim = false
-
-  func body(content: Content) -> some View {
-    content
-      .opacity(active && dim ? 0.3 : 1)
-      .animation(active ? .easeInOut(duration: 0.7).repeatForever(autoreverses: true) : .default, value: dim)
-      .onAppear { dim = true }
   }
 }
 
@@ -253,7 +156,8 @@ struct Pulse: ViewModifier {
 
 /// A panel that takes typing without bringing Scuba to the front, like Spotlight.
 final class KeyPanel: NSPanel {
-  override var canBecomeKey: Bool { true }
+  var acceptsTyping = true
+  override var canBecomeKey: Bool { acceptsTyping }
   override var canBecomeMain: Bool { false }
 }
 
@@ -273,14 +177,19 @@ func noteOverlayWindows(_ ids: [Int]) {
   shownLock.unlock()
 }
 
+private final class IndicatorHost: NSHostingView<Overlay> {
+  override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+}
+
 @MainActor
 final class OverlayWindow {
   let panel: KeyPanel
   let model: Model
+  private var screen: NSScreen?
 
   init(model: Model) {
     self.model = model
-    panel = KeyPanel(contentRect: NSRect(x: 0, y: 0, width: 480, height: 560),
+    panel = KeyPanel(contentRect: NSRect(x: 0, y: 0, width: 42, height: 42),
       styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
     panel.isOpaque = false
     panel.backgroundColor = .clear
@@ -290,25 +199,45 @@ final class OverlayWindow {
     panel.isReleasedWhenClosed = false
     panel.hidesOnDeactivate = false
     panel.isMovableByWindowBackground = false
-    let host = NSHostingView(rootView: Overlay(model: model))
-    host.frame = panel.contentRect(forFrameRect: panel.frame)
+    panel.acceptsTyping = false
+    let host = IndicatorHost(rootView: Overlay(model: model) { [weak self] size in
+      self?.position(size)
+    })
+    host.sizingOptions = []
     panel.contentView = host
     model.show = { [weak self] in self?.show() }
     model.hide = { [weak self] in self?.hide() }
+    NotificationCenter.default.addObserver(self, selector: #selector(screensChanged),
+      name: NSApplication.didChangeScreenParametersNotification, object: nil)
+  }
+
+  @objc private func screensChanged() {
+    if panel.isVisible { show() }
+  }
+
+  private func position(_ size: CGSize) {
+    guard let area = screen?.visibleFrame, size.width > 0, size.height > 0 else { return }
+    let width = ceil(size.width), height = ceil(size.height)
+    let frame = NSRect(x: (area.midX - width / 2).rounded(), y: area.maxY - height,
+                       width: width, height: height)
+    if panel.frame != frame { panel.setFrame(frame, display: true) }
   }
 
   func show() {
     let mouse = NSEvent.mouseLocation
-    let screen = NSScreen.screens.first { $0.frame.contains(mouse) } ?? NSScreen.main ?? NSScreen.screens[0]
-    let area = screen.visibleFrame
-    panel.setFrameOrigin(NSPoint(x: area.midX - panel.frame.width / 2, y: area.maxY - panel.frame.height - 6))
+    screen = NSScreen.screens.first { $0.frame.contains(mouse) } ?? NSScreen.main
+    position(panel.frame.size)
+    let typing = model.phase == .typing
+    if !typing && panel.isKeyWindow { panel.resignKey() }
+    panel.acceptsTyping = typing
     panel.orderFrontRegardless()
-    panel.makeKey()
+    if typing { panel.makeKey() }
     noteOverlayWindows([panel.windowNumber])
   }
 
-  func hide() {
+  private func hide() {
     panel.orderOut(nil)
+    noteOverlayWindows([])
   }
 }
 
@@ -320,8 +249,8 @@ final class RegionPicker {
   private var windows: [NSWindow] = []
   private var done: ((Region?) -> Void)?
 
-  func pick(_ done: @escaping (Region) -> Void) {
-    self.done = { region in if let region { done(region) } }
+  func pick(_ done: @escaping (Region?) -> Void) {
+    self.done = done
     windows = NSScreen.screens.map { screen in
       let window = KeyPanel(contentRect: screen.frame, styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
       window.isOpaque = false
@@ -422,6 +351,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
   func applicationDidFinishLaunching(_ notification: Notification) {
     overlay = OverlayWindow(model: model)
+    overlay?.show()
     onMacEvent = { [weak self] event in
       let kind = event["event"] as? String
       DispatchQueue.main.async {
@@ -432,7 +362,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
     _ = startHotkey()
     makeMenu()
-    server.start()
+    server.start(model: model)
     if !AXIsProcessTrusted() || !CGPreflightScreenCaptureAccess() { askPermissions() }
   }
 

@@ -8,7 +8,7 @@ final class Listener {
   private var request: SFSpeechAudioBufferRecognitionRequest?
   private var task: SFSpeechRecognitionTask?
   private var quietTimer: Timer?
-  private var finished = false
+  private var session: UUID?
   private var latest = ""
   var onWords: ((String) -> Void)?
   var onEnd: ((String) -> Void)?
@@ -22,8 +22,12 @@ final class Listener {
   }
 
   func start() {
+    cancel()
+    let id = UUID()
+    session = id
+    latest = ""
     Listener.ask { [weak self] granted in
-      guard let self else { return }
+      guard let self, self.session == id else { return }
       guard granted else { self.onProblem?("Allow Scuba to use the microphone and speech recognition, or just type."); return }
       self.begin()
     }
@@ -33,8 +37,7 @@ final class Listener {
     guard let recognizer = SFSpeechRecognizer(), recognizer.isAvailable else {
       onProblem?("Speech recognition isn't available right now. Type instead."); return
     }
-    finished = false
-    latest = ""
+    guard let id = session else { return }
     let request = SFSpeechAudioBufferRecognitionRequest()
     request.shouldReportPartialResults = true
     if recognizer.supportsOnDeviceRecognition { request.requiresOnDeviceRecognition = true }
@@ -52,7 +55,7 @@ final class Listener {
     }
     task = recognizer.recognitionTask(with: request) { [weak self] result, error in
       DispatchQueue.main.async {
-        guard let self, !self.finished else { return }
+        guard let self, self.session == id else { return }
         if let result {
           self.latest = result.bestTranscription.formattedString
           self.onWords?(self.latest)
@@ -72,12 +75,12 @@ final class Listener {
 
   /// Stops listening and hands over what was said.
   func stop() {
-    guard !finished else { return }
-    finished = true
+    guard session != nil else { return }
+    session = nil
     quietTimer?.invalidate()
     quietTimer = nil
     if engine.isRunning { engine.stop() }
-    engine.inputNode.removeTap(onBus: 0)
+    if request != nil { engine.inputNode.removeTap(onBus: 0) }
     request?.endAudio()
     task?.cancel()
     task = nil

@@ -202,6 +202,7 @@ func runTask(
     hudClear()
     brain.close(session: session)
   }
+  if Task.isCancelled { return Outcome(ok: false, result: "Stopped.", steps: 0, seconds: seconds()) }
   if let app {
     status("Opening \(app)")
     _ = try? guiAction(["type": "focus_app", "app": app])
@@ -243,6 +244,7 @@ func runTask(
       if failures >= 2 { return Outcome(ok: false, result: why, steps: step, seconds: seconds()) }
       continue
     }
+    if Task.isCancelled || isTakeoverTripped() { return Outcome(ok: false, result: "Stopped.", steps: step - 1, seconds: seconds()) }
     if decision.actions.isEmpty {
       if decision.done { return Outcome(ok: true, result: decision.result.isEmpty ? decision.say : decision.result, steps: step, seconds: seconds()) }
       trace.append("\(step). \(decision.say) (no action)")

@@ -8,7 +8,7 @@ let socketPath = Config.folder.appendingPathComponent("scuba.sock").path
 final class Server {
   private var listener: Int32 = -1
 
-  func start() {
+  func start(model: Model) {
     unlink(socketPath)
     let fd = socket(AF_UNIX, SOCK_STREAM, 0)
     guard fd >= 0 else { return }
@@ -28,7 +28,7 @@ final class Server {
       while true {
         let client = accept(fd, nil, nil)
         if client < 0 { return }
-        Thread.detachNewThread { Server.serve(client) }
+        Thread.detachNewThread { Server.serve(client, model: model) }
       }
     }
   }
@@ -38,7 +38,7 @@ final class Server {
     unlink(socketPath)
   }
 
-  private static func serve(_ client: Int32) {
+  private static func serve(_ client: Int32, model: Model) {
     defer { close(client) }
     var data = Data()
     var byte: UInt8 = 0
@@ -52,7 +52,7 @@ final class Server {
       return reply(["ok": false, "error": "Bad request."])
     }
     do {
-      try handle(request, reply)
+      try handle(request, model, reply)
     } catch {
       reply(["ok": false, "error": (error as? Failure)?.message ?? error.localizedDescription])
     }
@@ -63,7 +63,7 @@ final class Server {
     return CGRect(x: numbers[0], y: numbers[1], width: numbers[2], height: numbers[3])
   }
 
-  private static func handle(_ request: [String: Any], _ reply: @escaping ([String: Any]) -> Void) throws {
+  private static func handle(_ request: [String: Any], _ model: Model, _ reply: @escaping ([String: Any]) -> Void) throws {
     switch request["cmd"] as? String {
     case "ping":
       reply(["ok": true])
@@ -92,10 +92,14 @@ final class Server {
       let name = (request["engine"] as? String).flatMap(EngineName.init(rawValue:)) ?? Config.load().engineName
       let done = DispatchSemaphore(value: 0)
       Task.detached {
-        let outcome = await runTask(task, engineName: name, app: request["app"] as? String, region: region(request["region"]),
-          exclude: { overlayWindowIDs() }) { status in reply(["status": status]) }
+        defer { done.signal() }
+        guard let job = await model.start(task, name: name, app: request["app"] as? String,
+          selection: region(request["region"]), report: { reply(["status": $0]) }) else {
+          reply(["ok": false, "error": "Scuba is already in use."])
+          return
+        }
+        let outcome = await job.value
         reply(["ok": outcome.ok, "result": outcome.result, "steps": outcome.steps, "seconds": outcome.seconds])
-        done.signal()
       }
       done.wait()
     default:
