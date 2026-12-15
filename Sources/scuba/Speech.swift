@@ -18,6 +18,7 @@ private final class AudioFeed: @unchecked Sendable {
   private let lock = NSLock()
   private var request: SFSpeechAudioBufferRecognitionRequest?
   private var lastSound: TimeInterval?
+  private var floor: Float = 0.001
 
   var activity: TimeInterval? { lock.withLock { lastSound } }
 
@@ -35,7 +36,10 @@ private final class AudioFeed: @unchecked Sendable {
       vDSP_rmsqv(channel, vDSP_Stride(audio.stride), &level, vDSP_Length(audio.frameLength))
     }
     lock.withLock {
-      if level > 0.003 { lastSound = ProcessInfo.processInfo.systemUptime }
+      // Adapt to steady room noise without counting a pause in recognition as silence.
+      let seconds = Float(audio.frameLength) / Float(max(1, audio.format.sampleRate))
+      floor += (level - floor) * min(1, seconds / (level < floor ? 0.12 : 3))
+      if level > max(0.003, floor * 1.8) { lastSound = ProcessInfo.processInfo.systemUptime }
       request?.append(audio)
     }
   }
@@ -47,7 +51,7 @@ enum SpeechEndpoint {
   static func delay(sinceTranscript: Double, sinceSound: Double?) -> Double {
     let fallback = max(0, 0.65 - sinceTranscript)
     guard let sinceSound, sinceSound >= 0 else { return fallback }
-    return min(fallback, max(0.35 - sinceTranscript, 0.65 - sinceSound))
+    return max(0, 0.35 - sinceTranscript, 0.65 - sinceSound)
   }
 }
 

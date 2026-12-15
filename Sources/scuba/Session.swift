@@ -40,13 +40,19 @@ final class MacSession: TaskSession {
       "Previous completed turns for reference only. Do not repeat actions.\n" + recent.joined(separator: "\n") + "\n\n"
     let outcome: Outcome
     if app == nil, region == nil, let name = prediction.take(request),
-       let match = LocalApplication.find(name), !Task.isCancelled, !isTakeoverTripped() {
+       let match = OpenTarget.named(name), !Task.isCancelled, !isTakeoverTripped() {
       let start = Date()
       status("Opening \(name)")
-      let success = match.activate() && !Task.isCancelled && !isTakeoverTripped()
-      screen.didAct()
-      outcome = Outcome(ok: success, result: success ? "Opened \(name)" : "Couldn’t bring \(name) forward.",
-                        steps: 1, seconds: -start.timeIntervalSinceNow)
+      beginActionWindow()
+      defer { endActionWindow() }
+      do {
+        _ = try match.open()
+        screen.didAct()
+        outcome = Outcome(ok: true, result: "Opened \(name)", steps: 1, seconds: -start.timeIntervalSinceNow, isAnswer: false)
+      } catch {
+        outcome = Outcome(ok: false, result: (error as? Failure)?.message ?? error.localizedDescription,
+                          steps: 1, seconds: -start.timeIntervalSinceNow)
+      }
     } else {
       outcome = await runTask(request, context: context, session: self, app: app, region: region,
                               exclude: overlayWindowIDs, present: present, status: status)

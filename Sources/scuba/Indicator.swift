@@ -52,9 +52,9 @@ struct Overlay: View {
 
   var body: some View {
     VStack(spacing: 7) {
-      VStack(spacing: -4) {
+      HStack(spacing: 6) {
         Button { model.hotkey() } label: {
-          let side: CGFloat = model.phase == .idle ? 32 : 56
+          let side: CGFloat = 32
           ScubaMark(active: model.phase == .listening || model.phase == .working)
             .frame(width: side, height: side)
             .contentShape(Circle())
@@ -70,10 +70,6 @@ struct Overlay: View {
         .zIndex(1)
         if model.phase != .idle { pill }
       }
-      if model.listening && !model.words.isEmpty {
-        Text(model.words).lineLimit(2).truncationMode(.head)
-          .frame(maxWidth: 310).cardStyle()
-      }
       if let text = model.answer {
         let answer = Text(text)
           .textSelection(.enabled)
@@ -88,7 +84,7 @@ struct Overlay: View {
       }
     }
     .font(.system(size: 15))
-    .padding(model.phase == .idle ? 5 : 8)
+    .padding(5)
     .fixedSize()
     .onGeometryChange(for: CGSize.self) { $0.size } action: { measured($0) }
     .onChange(of: model.phase, initial: true) { _, phase in focused = phase == .typing }
@@ -98,9 +94,9 @@ struct Overlay: View {
   private var pill: some View {
     HStack(spacing: 9) {
       if model.phase == .typing {
-        TextField("Ask Scuba", text: $model.words)
+        TextField("Ask Scuba", text: $model.typedText)
           .textFieldStyle(.plain).focused($focused).frame(width: 240)
-          .onSubmit { model.submit(model.words) }
+          .onSubmit { model.submit(model.typedText) }
         Button { model.pickRegion() } label: { Image(systemName: "viewfinder") }
           .help("Select part of the screen")
       } else {
@@ -111,8 +107,6 @@ struct Overlay: View {
         Text(model.status)
           .lineLimit(1).truncationMode(.tail)
           .frame(maxWidth: 310, alignment: .leading)
-          .contentShape(Rectangle())
-          .onTapGesture { model.typeInstead() }
           .accessibilityAddTraits(.updatesFrequently)
       }
       if !model.pending.isEmpty {

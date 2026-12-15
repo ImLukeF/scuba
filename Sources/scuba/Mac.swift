@@ -100,37 +100,6 @@ func runningApp(_ query: String) -> NSRunningApplication? {
   return apps.first(where: { $0.localizedName?.lowercased().contains(stripped) == true })
 }
 
-let applicationFolders = [
-  "/Applications", "/System/Applications", "/System/Applications/Utilities", "/Applications/Utilities",
-  FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Applications").path,
-]
-
-func appURL(_ query: String) -> URL? {
-  let q = query.trimmingCharacters(in: .whitespaces)
-  if q.hasPrefix("/"), FileManager.default.fileExists(atPath: q) { return URL(fileURLWithPath: q) }
-  if q.contains("."), !q.lowercased().hasSuffix(".app"),
-    let url = NSWorkspace.shared.urlForApplication(withBundleIdentifier: q)
-  {
-    return url
-  }
-  let name = q.lowercased().hasSuffix(".app") ? String(q.dropLast(4)) : q
-  let folders = applicationFolders + ["/System/Library/CoreServices"]
-  for folder in folders {
-    let path = "\(folder)/\(name).app"
-    if FileManager.default.fileExists(atPath: path) { return URL(fileURLWithPath: path) }
-  }
-  let wanted = name.lowercased()
-  for folder in folders {
-    guard let items = try? FileManager.default.contentsOfDirectory(atPath: folder) else { continue }
-    if let hit = items.first(where: { $0.lowercased() == "\(wanted).app" })
-      ?? items.first(where: { $0.lowercased().hasSuffix(".app") && $0.lowercased().hasPrefix(wanted) })
-    {
-      return URL(fileURLWithPath: "\(folder)/\(hit)")
-    }
-  }
-  return nil
-}
-
 func appJSON(_ app: NSRunningApplication) -> [String: Any] {
   ["name": app.localizedName ?? "", "bundleId": app.bundleIdentifier ?? "", "pid": Int(app.processIdentifier)]
 }
@@ -157,30 +126,7 @@ func bringForward(_ app: NSRunningApplication) {
   AXUIElementSetAttributeValue(AXUIElementCreateApplication(app.processIdentifier), kAXFrontmostAttribute as CFString, kCFBooleanTrue)
   if waitUntil(seconds: 0.6, ready: { frontmost()?.processIdentifier == app.processIdentifier }) { return }
   guard !isTakeoverTripped(), !Task.isCancelled else { return }
-  if let url = app.bundleURL { _ = launch(url) }
-}
-
-func launch(_ url: URL) -> NSRunningApplication? {
-  let configuration = NSWorkspace.OpenConfiguration()
-  configuration.activates = true
-  let done = DispatchSemaphore(value: 0)
-  var opened: NSRunningApplication?
-  NSWorkspace.shared.openApplication(at: url, configuration: configuration) { app, _ in
-    opened = app
-    done.signal()
-  }
-  _ = done.wait(timeout: .now() + 8)
-  return opened
-}
-
-func openApp(_ query: String) throws -> [String: Any] {
-  if let app = runningApp(query) {
-    bringForward(app)
-    return ["app": appJSON(app), "launched": false, "frontmost": frontmost()?.processIdentifier == app.processIdentifier]
-  }
-  guard let url = appURL(query) else { throw fail("No app called \(query) on this Mac.") }
-  guard let app = launch(url) else { throw fail("\(url.lastPathComponent) didn't open.") }
-  return ["app": appJSON(app), "launched": true]
+  if let url = app.bundleURL { _ = try? requestOpen(url) }
 }
 
 // MARK: - Accessibility
@@ -1467,11 +1413,11 @@ func guiStep(_ action: [String: Any], showHud: Bool) throws -> [String: Any] {
     }
     try drag(from: from, to: to)
     return ["done": "dragged"]
-  case "focus_app":
-    let name = action["app"] as? String ?? ""
-    guard let app = runningApp(name) else { return try openApp(name) }
-    bringForward(app)
-    return ["done": "focused", "frontmost": frontmost()?.processIdentifier == app.processIdentifier]
+  case "focus_app", "open_folder":
+    let folder = type == "open_folder"
+    let target = try OpenTarget.resolve(action[folder ? "path" : "app"] as? String ?? "", folderOnly: folder)
+    let app = try target.open()
+    return ["done": "opened", "app": appJSON(app), "frontmost": true]
   case "applescript":
     return ["output": try runAppleScript(action["script"] as? String ?? "")]
   case "wait":
@@ -1509,16 +1455,7 @@ func guiAction(_ args: [String: Any]) throws -> [String: Any] {
       let expectsFocusChange = more && (kind == "click" || kind == "click_ref" || kind == "key")
       let before = expectsFocusChange ? focusedControl() : nil
       let result = try guiStep(step, showHud: showHud)
-      if kind == "focus_app" {
-        let app = result["app"] as? [String: Any]
-        if let pid = app?["pid"] as? Int {
-          guard waitUntil(seconds: 0.6, ready: { frontmost()?.processIdentifier == pid_t(pid) }) else {
-            throw fail("The app didn't come to the front.")
-          }
-        } else if result["frontmost"] as? Bool != true {
-          throw fail("The app didn't come to the front.")
-        }
-      } else if expectsFocusChange {
+      if expectsFocusChange {
         waitUntil(seconds: 0.045) {
           guard let current = focusedControl() else { return false }
           return before.map { !CFEqual($0, current) } ?? false
@@ -1556,10 +1493,7 @@ func manageWindows(_ args: [String: Any]) throws -> [String: Any] {
     let name = args[key] as? String ?? ""
     if name.isEmpty, key == "app", let app = frontmost() { return app }
     if let app = runningApp(name) { return app }
-    _ = try openApp(name)
-    usleep(600_000)
-    guard let app = runningApp(name) else { throw fail("\(name) didn't open.") }
-    return app
+    return try OpenTarget.resolve(name).open()
   }
   func area(for window: AXUIElement?) -> CGRect {
     if let index = args["display"] as? Int, let d = list.first(where: { $0.index == index }) { return d.visible }

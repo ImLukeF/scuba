@@ -27,7 +27,11 @@ private final class SessionStub: TaskSession, @unchecked Sendable {
   private var high = 0
   private var closed = false
   private let succeeds: Bool
-  init(succeeds: Bool = true) { self.succeeds = succeeds }
+  private let isAnswer: Bool
+  init(succeeds: Bool = true, isAnswer: Bool = true) {
+    self.succeeds = succeeds
+    self.isAnswer = isAnswer
+  }
 
   var seen: [String] { lock.withLock { requests } }
   var peak: Int { lock.withLock { high } }
@@ -45,7 +49,7 @@ private final class SessionStub: TaskSession, @unchecked Sendable {
     defer { lock.withLock { inFlight -= 1 } }
     status("Processing")
     try? await Task.sleep(for: .milliseconds(25))
-    return Outcome(ok: succeeds, result: "Result " + request, steps: 1, seconds: 0.025)
+    return Outcome(ok: succeeds, result: "Result " + request, steps: 1, seconds: 0.025, isAnswer: isAnswer)
   }
 }
 
@@ -71,6 +75,22 @@ struct SessionTests {
     model.escape()
     speech.onWords?("Late draft")
     #expect(session.previews.count == 2 && session.seen.isEmpty)
+  }
+
+  @Test func voiceLeavesTypingFieldEmptyAndHidesActionReceipts() async throws {
+    let speech = SpeechStub()
+    let session = SessionStub(isAnswer: false)
+    let model = Model(listener: speech) { _ in session }
+    model.continuous = true
+    model.hotkey()
+    speech.onWords?("Open Finder")
+    #expect(model.typedText.isEmpty)
+    speech.onEnd?("Open Finder")
+    try await settle(model)
+    #expect(model.listening && model.answer == nil && session.seen == ["Open Finder"])
+    speech.onProblem?("Speech unavailable")
+    #expect(model.phase == .done && !speech.active && model.answer == "Speech unavailable")
+    model.shutdown()
   }
 
   @Test func keepsListeningAndDrainsInOrder() async throws {
@@ -142,7 +162,11 @@ struct SessionTests {
     speech.say("use the result")
     try await settle(model)
     #expect(session.seen == ["first"])
-    #expect(!model.listening && session.stopped && model.pending.isEmpty)
+    #expect(model.listening && speech.active && model.pending.isEmpty)
+    #expect(model.answer == "Result first")
+    speech.say("try again")
+    try await settle(model)
+    #expect(session.seen == ["first", "try again"])
     model.shutdown()
   }
 

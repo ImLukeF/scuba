@@ -1,4 +1,4 @@
-import AppKit
+import Foundation
 import FoundationModels
 
 /// Classify partial speech locally. No screen content, tools or executable
@@ -13,16 +13,22 @@ final class Prediction {
   private var ready: String?
 
   init(classify: @escaping Classify = { text in
-    guard let name = Prediction.candidate(text), LocalApplication.find(name) != nil else { return false }
+    guard let name = Prediction.candidate(text), OpenTarget.named(name) != nil else { return false }
     return await Prediction.isActivation(text)
   }) {
     self.classify = classify
   }
 
-  static func candidate(_ request: String) -> String? {
+  // Speech recognition frequently adds a full stop in its final callback.
+  // Preserve every word and question mark when matching the completed command.
+  private static func phrase(_ request: String) -> String {
     let text = request.trimmingCharacters(in: .whitespacesAndNewlines)
-    guard text.count <= 80 else { return nil }
-    let phrase = text.hasSuffix(".") ? text.dropLast() : text[...]
+    return text.hasSuffix(".") ? String(text.dropLast()) : text
+  }
+
+  static func candidate(_ request: String) -> String? {
+    let phrase = phrase(request)
+    guard phrase.count <= 80 else { return nil }
     let parts = phrase.split(separator: " ", maxSplits: 1)
     guard parts.count == 2, parts[0].allSatisfy(\.isLetter),
           parts[1].allSatisfy({ $0.isLetter || $0.isNumber || $0 == " " }) else { return nil }
@@ -31,7 +37,7 @@ final class Prediction {
 
   private static let instructions = """
     Select the exact tool matching the user's intent, focusing on the verb. Output the tool name ONLY. Available tools:
-    launch: open the named app or bring it forward
+    launch: open one named app or folder, or bring the named app forward
     scrollDown: viewport down
     scrollUp: viewport up
     search: locate or find content
@@ -51,16 +57,15 @@ final class Prediction {
     guard #available(macOS 26.0, *), SystemLanguageModel.default.isAvailable else { return false }
     let session = LanguageModelSession(model: SystemLanguageModel.default, instructions: instructions)
     let options = GenerationOptions(samplingMode: .greedy, maximumResponseTokens: 8)
-    let phrase = text.hasSuffix(".") ? String(text.dropLast()) : text
-    let result = try? await session.respond(to: "User: \(phrase)\nTool:", options: options)
+    let result = try? await session.respond(to: "User: \(phrase(text))\nTool:", options: options)
     return result?.content.trimmingCharacters(in: .whitespacesAndNewlines) == "launch"
   }
 
   func update(_ text: String) {
     lock.withLock {
-      guard draft != text else { return }
+      guard draft != Self.phrase(text) else { return }
       invalidate()
-      draft = text
+      draft = Self.phrase(text)
       guard let name = Self.candidate(text) else { return }
       let token = generation
       work = Task.detached(priority: .userInitiated) { [weak self, classify] in
@@ -74,7 +79,7 @@ final class Prediction {
 
   func take(_ final: String) -> String? {
     lock.withLock {
-      guard final == draft else { return nil }
+      guard Self.phrase(final) == draft else { return nil }
       defer { invalidate() }
       return ready
     }
@@ -88,41 +93,5 @@ final class Prediction {
     work = nil
     draft = ""
     ready = nil
-  }
-}
-
-enum LocalApplication {
-  case running(NSRunningApplication)
-  case installed(URL)
-
-  static func find(_ name: String) -> Self? {
-    let running = regularApps().filter { $0.localizedName?.caseInsensitiveCompare(name) == .orderedSame }
-    if !running.isEmpty { return running.count == 1 ? .running(running[0]) : nil }
-    // No fuzzy lookup, paths, URLs, or model-generated app names.
-    let matches = applicationFolders.compactMap { folder -> URL? in
-      let url = URL(fileURLWithPath: folder).appendingPathComponent(name).appendingPathExtension("app")
-      guard let bundle = Bundle(url: url), bundle.bundleIdentifier != nil,
-            bundle.object(forInfoDictionaryKey: "CFBundlePackageType") as? String == "APPL"
-      else { return nil }
-      return url
-    }
-    return matches.count == 1 ? .installed(matches[0]) : nil
-  }
-
-  func activate() -> Bool {
-    guard !Task.isCancelled, !isTakeoverTripped() else { return false }
-    beginActionWindow()
-    defer { endActionWindow() }
-    let app: NSRunningApplication
-    switch self {
-    case .running(let existing):
-      guard !existing.isTerminated else { return false }
-      bringForward(existing)
-      app = existing
-    case .installed(let url):
-      guard let opened = launch(url) else { return false }
-      app = opened
-    }
-    return waitUntil(seconds: 0.6) { frontmost()?.processIdentifier == app.processIdentifier }
   }
 }

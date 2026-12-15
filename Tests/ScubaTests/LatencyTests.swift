@@ -8,7 +8,8 @@ struct LatencyTests {
     plan.update("Open Notes")
     try await Task.sleep(for: .milliseconds(160))
     #expect(plan.take("Open Notes and write") == nil)
-    #expect(plan.take("Open Notes") == "Notes")
+    plan.update("Open Notes.")
+    #expect(plan.take("Open Notes.") == "Notes")
     #expect(plan.take("Open Notes") == nil)
   }
 
@@ -50,6 +51,8 @@ struct LatencyTests {
     #expect(SpeechEndpoint.delay(sinceTranscript: 0.35, sinceSound: 0.015) > 0.29)
     #expect(SpeechEndpoint.delay(sinceTranscript: 0.35, sinceSound: 0.65) == 0)
     #expect(SpeechEndpoint.delay(sinceTranscript: 0.66, sinceSound: nil) == 0)
+    #expect(SpeechEndpoint.delay(sinceTranscript: 0.9, sinceSound: 0.02) > 0.6)
+    #expect(SpeechEndpoint.delay(sinceTranscript: 1.6, sinceSound: 0.7) == 0)
   }
 
   @Test func readinessStopsPollingOnSuccessOrTimeout() {

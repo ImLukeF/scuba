@@ -13,6 +13,7 @@ struct Outcome {
   let result: String
   let steps: Int
   let seconds: Double
+  var isAnswer = true
 }
 
 /// A part of the screen the user picked, in screen points (top-left origin).
@@ -25,14 +26,13 @@ screenshot and the front window's controls (refs e1, e2, ...).
 Each new request is a new objective in the same conversation. Use prior turns to resolve references, but use only the latest screenshot and controls for actions. Never repeat finished work.
 
 Reply with compact JSON only:
-{"say":"","actions":[],"done":false,"result":""}
+{"say":"","actions":[],"done":false,"result":"","isAnswer":false}
 
 Optional additional field: "cards":[{"text":"Short note","x":420,"y":230}]
 
-"say" is a few words, present tense, telling the user what you're doing now (e.g. "Opening a new note"). It is shown on screen.
+"say" is the short current action shown in the indicator. Put the outcome in "result". Set "isAnswer" to true only for information the user needs to read, such as an answer, a clarification or a problem. Completed actions need no extra text box.
 
-You can draw floating text cards anywhere on the screenshot. Choose their positions yourself when a label, answer, \
-status or observation belongs near something on screen. Each card is centred on x,y in screenshot pixels from the \
+Draw floating text cards anywhere a label, answer or observation belongs near something on screen. Keep action status in "say". Each card is centred on x,y in screenshot pixels from the \
 top left, including for a selected region. Pick nearby clear space and keep the subject visible. Use up to eight \
 short cards. "cards" replaces the displayed set, [] clears it, omission leaves it alone. They are invisible to \
 subsequent screenshots. You may update them each step without clicking anything. Use done:true when finished. \
@@ -46,7 +46,8 @@ Actions (batch up to 6 that don't need a new screen in between, e.g. focus_app +
 - {"type":"key","combo":"cmd+l"} keys: cmd/shift/alt/ctrl + letter/digit/return/escape/tab/space/delete/up/down/left/right/home/end/pageup/pagedown/f1-f12
 - {"type":"scroll","x":640,"y":400,"dy":500} positive dy scrolls down
 - {"type":"drag","x":100,"y":200,"toX":400,"toY":200}
-- {"type":"focus_app","app":"Safari"} focus or open an app
+- {"type":"focus_app","app":"Safari"} open an app by its full Mac name or bundle identifier and confirm its window
+- {"type":"open_folder","path":"/Applications"} open a directory in Finder and confirm its window. Use an absolute path or ~/ path.
 - {"type":"wait","ms":500}
 
 Prefer click_ref and keyboard shortcuts over pixel clicks. If the request is a question, answer it in "result" with \
@@ -61,6 +62,12 @@ struct Decision {
   var actions: [[String: Any]]
   var done: Bool
   var result: String
+  var isAnswer: Bool?
+
+  func completion(acted: Bool, steps: Int, seconds: Double) -> Outcome {
+    Outcome(ok: true, result: result.isEmpty ? say : result, steps: steps, seconds: seconds,
+            isAnswer: !acted || isAnswer == true)
+  }
 }
 
 func parseDecision(_ text: String) throws -> Decision {
@@ -72,7 +79,7 @@ func parseDecision(_ text: String) throws -> Decision {
     cards: raw["cards"] as? [[String: Any]],
     actions: Array(((raw["actions"] as? [[String: Any]]) ?? []).prefix(6)),
     done: raw["done"] as? Bool == true,
-    result: (raw["result"] as? String) ?? "")
+    result: (raw["result"] as? String) ?? "", isAnswer: raw["isAnswer"] as? Bool)
 }
 
 /// The screen as text for the engine, beside its picture.
@@ -177,6 +184,7 @@ func said(_ action: [String: Any]) -> String {
   case "key": return "Pressing \(action["combo"] as? String ?? "")"
   case "scroll": return "Scrolling"
   case "drag": return "Dragging"
+  case "open_folder": return "Opening folder"
   case "focus_app": return "Opening \(action["app"] as? String ?? "")"
   case "wait": return "Waiting"
   default: return type
@@ -199,6 +207,7 @@ func runTask(
   let seconds = { (Date().timeIntervalSince(started) * 10).rounded() / 10 }
   let brain = session.brain
   var trace: [String] = []
+  var acted = false
   var failures = 0
   var primed = false
   defer { hudClear() }
@@ -255,11 +264,12 @@ func runTask(
     }
     if decision.actions.isEmpty {
       if !decision.say.isEmpty { status(decision.say) }
-      if decision.done { return Outcome(ok: true, result: decision.result.isEmpty ? decision.say : decision.result, steps: step, seconds: seconds()) }
+      if decision.done { return decision.completion(acted: acted, steps: step, seconds: seconds()) }
       let activity = decision.cards == nil ? "no action" : "updated screen cards"
       trace.append("\(step). \(decision.say) (\(activity))")
       continue
     }
+    acted = true
     status(decision.say.isEmpty ? said(decision.actions[0]) : decision.say)
     var outcome: [String: Any]
     do {
@@ -272,11 +282,16 @@ func runTask(
       return Outcome(ok: false, result: "Stopped: you took over.", steps: step, seconds: seconds())
     }
     let failedAt = outcome["failedAt"] as? Int
+    if let failedAt, decision.actions.indices.contains(failedAt),
+       let kind = decision.actions[failedAt]["type"] as? String, kind == "focus_app" || kind == "open_folder" {
+      return Outcome(ok: false, result: outcome["error"] as? String ?? "Couldn’t open that window.",
+                     steps: step, seconds: seconds())
+    }
     let done = decision.actions.prefix(failedAt ?? decision.actions.count).map(said)
     let failed = failedAt.map { " — \(said(decision.actions[$0])) failed: \(outcome["error"] as? String ?? "")" } ?? ""
     trace.append("\(step). \(decision.say) → \(done.isEmpty ? "nothing" : done.joined(separator: ", "))\(failed)")
     if decision.done && failedAt == nil {
-      return Outcome(ok: true, result: decision.result.isEmpty ? decision.say : decision.result, steps: step, seconds: seconds())
+      return decision.completion(acted: acted, steps: step, seconds: seconds())
     }
   }
   return Outcome(ok: false, result: "Stopped after \(trace.count) steps without finishing.", steps: trace.count, seconds: seconds())

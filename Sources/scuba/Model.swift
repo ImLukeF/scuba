@@ -6,7 +6,8 @@ final class Model: ObservableObject {
   enum Phase { case idle, listening, typing, picking, working, done }
 
   @Published private(set) var phase: Phase = .idle
-  @Published var words = ""
+  @Published var typedText = ""
+  private var hasSpeech = false
   @Published private(set) var answer: String?
   @Published private(set) var region: Region?
   @Published private(set) var status = ""
@@ -38,7 +39,7 @@ final class Model: ObservableObject {
     continuous = UserDefaults.standard.object(forKey: "continuousVoice") as? Bool ?? true
     self.listener.onWords = { [weak self] words in
       guard let self, self.listening else { return }
-      self.words = words
+      self.hasSpeech = !words.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
       if self.region == nil { self.session?.preview(words) }
       if self.phase == .listening { self.scheduleClose(after: self.idleSeconds) }
     }
@@ -46,7 +47,12 @@ final class Model: ObservableObject {
     self.listener.onProblem = { [weak self] problem in
       guard let self, self.listening else { return }
       self.stopVoice()
-      if self.phase != .working { self.typeInstead() }
+      if self.phase != .working {
+        self.endSession()
+        self.phase = .done
+        self.status = "Microphone unavailable"
+        self.scheduleClose(after: 30)
+      }
       self.answer = problem
     }
   }
@@ -54,7 +60,7 @@ final class Model: ObservableObject {
   func hotkey() {
     guard phase != .picking else { return }
     if listening {
-      if words.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { escape() }
+      if !hasSpeech { escape() }
       else { listener.finishPhrase() }
     } else if phase != .working {
       open(listening: true)
@@ -90,18 +96,6 @@ final class Model: ObservableObject {
     if phase == .listening || phase == .typing { session = makeSession(selected) }
   }
 
-  func typeInstead() {
-    guard phase == .listening || phase == .done else { return }
-    if phase == .done { open(listening: false); return }
-    let draft = words
-    stopVoice()
-    session?.pauseCapture()
-    words = draft
-    timer?.invalidate()
-    phase = .typing
-    show?()
-  }
-
   func submit(_ text: String) {
     let task = text.trimmingCharacters(in: .whitespacesAndNewlines)
     guard !task.isEmpty, phase == .typing else { return }
@@ -111,7 +105,7 @@ final class Model: ObservableObject {
   private func heard(_ raw: String) {
     guard listening, phase == .listening || phase == .working else { return }
     let task = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-    words = ""
+    hasSpeech = false
     guard !task.isEmpty else { return }
     if !continuous { stopVoice() }
     if phase == .working { pending.append(task); return }
@@ -128,7 +122,7 @@ final class Model: ObservableObject {
     if session == nil { session = makeSession(name) }
     guard let active = session else { return nil }
     timer?.invalidate()
-    if !listening { region = nil; words = "" }
+    if !listening { region = nil; typedText = "" }
     placedCards = []
     answer = nil
     status = "Looking"
@@ -158,11 +152,13 @@ final class Model: ObservableObject {
   private func finish(_ outcome: Outcome, showResult: Bool) {
     let stopped = work?.isCancelled == true
     work = nil
+    if stopped { stopVoice() }
     if stopped || !outcome.ok {
-      stopVoice()
+      pending.removeAll()
       placedCards = []
     }
-    answer = !showResult || stopped || outcome.result.isEmpty || !placedCards.isEmpty ? nil : outcome.result
+    let readable = !outcome.ok || (outcome.isAnswer && placedCards.isEmpty)
+    answer = showResult && !stopped && readable && !outcome.result.isEmpty ? outcome.result : nil
     if listening {
       if !pending.isEmpty {
         let next = pending.removeFirst()
@@ -194,7 +190,8 @@ final class Model: ObservableObject {
   private func stopVoice() {
     listening = false
     listener.cancel()
-    words = ""
+    hasSpeech = false
+    typedText = ""
     pending.removeAll()
   }
 
