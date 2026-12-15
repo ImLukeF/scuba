@@ -1,5 +1,6 @@
 import AVFoundation
 import Speech
+import Accelerate
 
 @MainActor
 protocol VoiceInput: AnyObject {
@@ -16,22 +17,42 @@ protocol VoiceInput: AnyObject {
 private final class AudioFeed: @unchecked Sendable {
   private let lock = NSLock()
   private var request: SFSpeechAudioBufferRecognitionRequest?
+  private var lastSound: TimeInterval?
+
+  var activity: TimeInterval? { lock.withLock { lastSound } }
 
   func switchTo(_ next: SFSpeechAudioBufferRecognitionRequest?) {
     lock.withLock {
       request?.endAudio()
       request = next
+      lastSound = nil
     }
   }
 
   func append(_ audio: AVAudioPCMBuffer) {
-    lock.withLock { request?.append(audio) }
+    var level: Float = 0
+    if let channel = audio.floatChannelData?.pointee, audio.frameLength > 0 {
+      vDSP_rmsqv(channel, vDSP_Stride(audio.stride), &level, vDSP_Length(audio.frameLength))
+    }
+    lock.withLock {
+      if level > 0.003 { lastSound = ProcessInfo.processInfo.systemUptime }
+      request?.append(audio)
+    }
+  }
+}
+
+/// Count silence already observed while the recognizer was producing a partial.
+/// Never credit more than 300ms. New activity cancels the early finish.
+enum SpeechEndpoint {
+  static func delay(sinceTranscript: Double, sinceSound: Double?) -> Double {
+    let fallback = max(0, 0.65 - sinceTranscript)
+    guard let sinceSound, sinceSound >= 0 else { return fallback }
+    return min(fallback, max(0.35 - sinceTranscript, 0.65 - sinceSound))
   }
 }
 
 @MainActor
 final class Listener: VoiceInput {
-  static let quietInterval: TimeInterval = 0.65
   private let engine = AVAudioEngine()
   private let feed = AudioFeed()
   private var recognizer: SFSpeechRecognizer?
@@ -102,13 +123,7 @@ final class Listener: VoiceInput {
           if words != self.latest {
             self.latest = words
             self.onWords?(words)
-            self.quietTimer?.invalidate()
-            self.quietTimer = Timer.scheduledTimer(withTimeInterval: Self.quietInterval, repeats: false) { [weak self] _ in
-              Task { @MainActor in
-                guard let self, self.generation == id else { return }
-                self.finishPhrase()
-              }
-            }
+            self.scheduleEndpoint(at: ProcessInfo.processInfo.systemUptime)
           }
           if result.isFinal {
             if words.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { self.nextPhrase() }
@@ -122,6 +137,19 @@ final class Listener: VoiceInput {
             self.problem(error.localizedDescription)
           }
         }
+      }
+    }
+  }
+
+  private func scheduleEndpoint(at transcript: TimeInterval) {
+    quietTimer?.invalidate()
+    let now = ProcessInfo.processInfo.systemUptime
+    let delay = SpeechEndpoint.delay(sinceTranscript: now - transcript, sinceSound: feed.activity.map { now - $0 })
+    guard delay > 0 else { finishPhrase(); return }
+    quietTimer = Timer.scheduledTimer(withTimeInterval: delay, repeats: false) { [weak self] timer in
+      MainActor.assumeIsolated {
+        guard let self, self.quietTimer === timer else { return }
+        self.scheduleEndpoint(at: transcript)
       }
     }
   }

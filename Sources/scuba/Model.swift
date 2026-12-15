@@ -39,6 +39,7 @@ final class Model: ObservableObject {
     self.listener.onWords = { [weak self] words in
       guard let self, self.listening else { return }
       self.words = words
+      if self.region == nil { self.session?.preview(words) }
       if self.phase == .listening { self.scheduleClose(after: self.idleSeconds) }
     }
     self.listener.onEnd = { [weak self] words in self?.heard(words) }
@@ -75,6 +76,7 @@ final class Model: ObservableObject {
     listening = voice
     show?()
     if voice {
+      if region == nil { session?.prepareVoice() }
       scheduleClose(after: idleSeconds)
       listener.start()
     }

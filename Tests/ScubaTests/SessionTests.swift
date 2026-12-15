@@ -32,6 +32,9 @@ private final class SessionStub: TaskSession, @unchecked Sendable {
   var seen: [String] { lock.withLock { requests } }
   var peak: Int { lock.withLock { high } }
   var stopped: Bool { lock.withLock { closed } }
+  var previews: [String] = []
+  func prepareVoice() {}
+  func preview(_ words: String) { previews.append(words) }
   func pauseCapture() {}
   func close() { lock.withLock { closed = true } }
 
@@ -54,6 +57,20 @@ struct SessionTests {
       try await Task.sleep(for: .milliseconds(5))
     }
     Issue.record("Task never finished")
+  }
+
+  @Test func noExecutionForDraftOrCancelledSpeech() async throws {
+    let speech = SpeechStub()
+    let session = SessionStub()
+    let model = Model(listener: speech) { _ in session }
+    model.hotkey()
+    speech.onWords?("Open Notes")
+    speech.onWords?("Open Notes and")
+    #expect(session.previews == ["Open Notes", "Open Notes and"])
+    #expect(session.seen.isEmpty)
+    model.escape()
+    speech.onWords?("Late draft")
+    #expect(session.previews.count == 2 && session.seen.isEmpty)
   }
 
   @Test func keepsListeningAndDrainsInOrder() async throws {
@@ -93,6 +110,7 @@ struct SessionTests {
     speech.say("third")
     try await settle(model)
     #expect(session.regions == [area, area, area])
+    #expect(session.previews.isEmpty)
     model.hotkey()
     #expect(model.region == nil && !speech.active)
   }

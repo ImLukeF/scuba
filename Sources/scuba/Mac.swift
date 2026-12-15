@@ -100,6 +100,11 @@ func runningApp(_ query: String) -> NSRunningApplication? {
   return apps.first(where: { $0.localizedName?.lowercased().contains(stripped) == true })
 }
 
+let applicationFolders = [
+  "/Applications", "/System/Applications", "/System/Applications/Utilities", "/Applications/Utilities",
+  FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Applications").path,
+]
+
 func appURL(_ query: String) -> URL? {
   let q = query.trimmingCharacters(in: .whitespaces)
   if q.hasPrefix("/"), FileManager.default.fileExists(atPath: q) { return URL(fileURLWithPath: q) }
@@ -109,11 +114,7 @@ func appURL(_ query: String) -> URL? {
     return url
   }
   let name = q.lowercased().hasSuffix(".app") ? String(q.dropLast(4)) : q
-  let home = FileManager.default.homeDirectoryForCurrentUser.path
-  let folders = [
-    "/Applications", "/System/Applications", "/System/Applications/Utilities", "/Applications/Utilities",
-    "\(home)/Applications", "/System/Library/CoreServices",
-  ]
+  let folders = applicationFolders + ["/System/Library/CoreServices"]
   for folder in folders {
     let path = "\(folder)/\(name).app"
     if FileManager.default.fileExists(atPath: path) { return URL(fileURLWithPath: path) }
@@ -136,16 +137,26 @@ func appJSON(_ app: NSRunningApplication) -> [String: Any] {
 
 func frontmost() -> NSRunningApplication? { NSWorkspace.shared.frontmostApplication }
 
+/// Check immediately and stop waiting as soon as the next operation is safe.
+@discardableResult
+func waitUntil(seconds: TimeInterval, ready: () -> Bool) -> Bool {
+  let deadline = ProcessInfo.processInfo.systemUptime + seconds
+  repeat {
+    if Task.isCancelled || isTakeoverTripped() { return false }
+    if ready() { return true }
+    let remaining = deadline - ProcessInfo.processInfo.systemUptime
+    if remaining <= 0 { return false }
+    Thread.sleep(forTimeInterval: min(0.008, remaining))
+  } while true
+}
+
 /// Brings an app to the front. AX's "frontmost" works from a background helper where `activate` alone may be refused.
 func bringForward(_ app: NSRunningApplication) {
   if app.isHidden { app.unhide() }
   app.activate(options: [.activateAllWindows])
   AXUIElementSetAttributeValue(AXUIElementCreateApplication(app.processIdentifier), kAXFrontmostAttribute as CFString, kCFBooleanTrue)
-  let deadline = Date().addingTimeInterval(0.6)
-  while Date() < deadline {
-    if frontmost()?.processIdentifier == app.processIdentifier { return }
-    usleep(25_000)
-  }
+  if waitUntil(seconds: 0.6, ready: { frontmost()?.processIdentifier == app.processIdentifier }) { return }
+  guard !isTakeoverTripped(), !Task.isCancelled else { return }
   if let url = app.bundleURL { _ = launch(url) }
 }
 
@@ -1126,9 +1137,14 @@ func readScreen(_ args: [String: Any], live: LiveScreen? = nil, region: Region? 
   }
 
   let axStarted = DispatchTime.now()
-  if fresh {
-    usleep(150_000)
-    if window == nil, let app = targetApp {
+  if fresh, let targetApp {
+    waitUntil(seconds: 0.15) {
+      guard let candidate = mainWindow(of: targetApp.processIdentifier),
+            let children = ax(candidate, kAXChildrenAttribute) as? [AXUIElement] else { return false }
+      return !children.isEmpty
+    }
+    if window == nil {
+      let app = targetApp
       if let top = matchedWindow {
         window = windowOnDisplay(of: top.pid, matching: top.bounds, title: top.title, on: target, in: list)
       } else {
@@ -1137,7 +1153,9 @@ func readScreen(_ args: [String: Any], live: LiveScreen? = nil, region: Region? 
       if let window { windowFrame = axFrame(window) }
     }
   }
-  let collected = window.map {
+  let indexed = region == nil && explicitApp == nil && explicitDisplay == nil
+    ? window.flatMap { live?.contents(for: $0, frame: windowFrame) } : nil
+  let collected = indexed ?? window.map {
     collect(window: $0, limit: limit, budget: 0.35, collectText: includeText, maxTextLines: maxTextLines)
   } ?? CollectResult(elements: [], text: [])
   let axMs = ms(since: axStarted)
@@ -1173,7 +1191,7 @@ func readScreen(_ args: [String: Any], live: LiveScreen? = nil, region: Region? 
     out["height"] = shot.height
   }
   if let shotProblem { out["imageError"] = shotProblem }
-  out["timings"] = ["captureMs": captureMs, "axMs": axMs, "totalMs": ms(since: started), "fromStream": fromStream]
+  out["timings"] = ["captureMs": captureMs, "axMs": axMs, "totalMs": ms(since: started), "fromStream": fromStream, "indexed": indexed != nil]
   return out
 }
 
@@ -1466,6 +1484,13 @@ func guiStep(_ action: [String: Any], showHud: Bool) throws -> [String: Any] {
 
 func currentMouse() -> CGPoint { CGEvent(source: nil)?.location ?? .zero }
 
+private func focusedControl() -> AXUIElement? {
+  let system = AXUIElementCreateSystemWide()
+  AXUIElementSetMessagingTimeout(system, 0.015)
+  guard let value = ax(system, kAXFocusedUIElementAttribute), CFGetTypeID(value) == AXUIElementGetTypeID() else { return nil }
+  return (value as! AXUIElement)
+}
+
 func guiAction(_ args: [String: Any]) throws -> [String: Any] {
   let steps = (args["actions"] as? [[String: Any]]) ?? [args]
   let showHud = (args["hud"] as? Bool) ?? false
@@ -1479,13 +1504,32 @@ func guiAction(_ args: [String: Any]) throws -> [String: Any] {
       return ["results": results, "failedAt": index, "error": message]
     }
     do {
-      results.append(try guiStep(step, showHud: showHud))
+      let kind = step["type"] as? String
+      let more = index + 1 < steps.count
+      let expectsFocusChange = more && (kind == "click" || kind == "click_ref" || kind == "key")
+      let before = expectsFocusChange ? focusedControl() : nil
+      let result = try guiStep(step, showHud: showHud)
+      if kind == "focus_app" {
+        let app = result["app"] as? [String: Any]
+        if let pid = app?["pid"] as? Int {
+          guard waitUntil(seconds: 0.6, ready: { frontmost()?.processIdentifier == pid_t(pid) }) else {
+            throw fail("The app didn't come to the front.")
+          }
+        } else if result["frontmost"] as? Bool != true {
+          throw fail("The app didn't come to the front.")
+        }
+      } else if expectsFocusChange {
+        waitUntil(seconds: 0.045) {
+          guard let current = focusedControl() else { return false }
+          return before.map { !CFEqual($0, current) } ?? false
+        }
+      }
+      results.append(result)
     } catch {
       let message = (error as? Failure)?.message ?? error.localizedDescription
       if steps.count == 1 { throw error }
       return ["results": results, "failedAt": index, "error": message]
     }
-    if index < steps.count - 1 { usleep(45_000) }
   }
   return ["results": results]
 }

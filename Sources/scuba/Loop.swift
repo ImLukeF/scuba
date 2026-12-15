@@ -205,8 +205,10 @@ func runTask(
   if Task.isCancelled || isTakeoverTripped() { return Outcome(ok: false, result: "Stopped.", steps: 0, seconds: seconds()) }
   if let app {
     status("Opening \(app)")
-    _ = try? guiAction(["type": "focus_app", "app": app])
-    try? await Task.sleep(nanoseconds: 150_000_000)
+    do { _ = try guiAction(["type": "focus_app", "app": app]) }
+    catch {
+      return Outcome(ok: false, result: (error as? Failure)?.message ?? error.localizedDescription, steps: 0, seconds: seconds())
+    }
   }
   for step in 1...maxSteps {
     if Task.isCancelled || isTakeoverTripped() { return Outcome(ok: false, result: "Stopped.", steps: step - 1, seconds: seconds()) }

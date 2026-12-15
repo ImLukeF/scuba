@@ -2,6 +2,8 @@ import Foundation
 
 /// One interaction, with one owner of the Mac and one provider conversation.
 protocol TaskSession: AnyObject {
+  func prepareVoice()
+  func preview(_ words: String)
   func execute(_ request: String, app: String?, region: Region?,
                present: @MainActor @Sendable ([ScreenCard]) -> Void,
                status: @escaping (String) -> Void) async -> Outcome
@@ -13,6 +15,7 @@ final class MacSession: TaskSession {
   let brain: Engine
   let id = UUID().uuidString
   let screen = LiveScreen()
+  private let prediction = Prediction()
   private var recent: [String] = []
 
   init(_ name: EngineName) {
@@ -22,13 +25,32 @@ final class MacSession: TaskSession {
     Task.detached { brain.warm(system: loopSystem) }
   }
 
+  func prepareVoice() { Task.detached { Prediction.warm() } }
+
+  func preview(_ words: String) {
+    guard !words.isEmpty else { prediction.cancel(); return }
+    prediction.update(words)
+    screen.startObserving()
+  }
+
   func execute(_ request: String, app: String?, region: Region?,
                present: @MainActor @Sendable ([ScreenCard]) -> Void,
                status: @escaping (String) -> Void) async -> Outcome {
     let context = recent.isEmpty ? "" :
       "Previous completed turns for reference only. Do not repeat actions.\n" + recent.joined(separator: "\n") + "\n\n"
-    let outcome = await runTask(request, context: context, session: self, app: app, region: region,
-                                exclude: overlayWindowIDs, present: present, status: status)
+    let outcome: Outcome
+    if app == nil, region == nil, let name = prediction.take(request),
+       let match = LocalApplication.find(name), !Task.isCancelled, !isTakeoverTripped() {
+      let start = Date()
+      status("Opening \(name)")
+      let success = match.activate() && !Task.isCancelled && !isTakeoverTripped()
+      screen.didAct()
+      outcome = Outcome(ok: success, result: success ? "Opened \(name)" : "Couldn’t bring \(name) forward.",
+                        steps: 1, seconds: -start.timeIntervalSinceNow)
+    } else {
+      outcome = await runTask(request, context: context, session: self, app: app, region: region,
+                              exclude: overlayWindowIDs, present: present, status: status)
+    }
     if outcome.ok {
       let row = ["request": String(request.prefix(400)), "result": String(outcome.result.prefix(600))]
       if let data = try? JSONEncoder().encode(row) {
@@ -39,9 +61,10 @@ final class MacSession: TaskSession {
     return outcome
   }
 
-  func pauseCapture() { screen.pause() }
+  func pauseCapture() { prediction.cancel(); screen.pause() }
 
   func close() {
+    prediction.cancel()
     screen.close()
     _ = stopTakeover()
     hudClear()

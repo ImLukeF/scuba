@@ -337,11 +337,12 @@ final class ClaudeEngine: Engine, Stoppable {
 
   private func start(system: String) throws -> LineProcess {
     let model = Config.load().model(for: .claude)
+    let effort = model == "haiku" || model.hasPrefix("claude-haiku-5-") ? ["--effort", "low"] : []
     let process = try LineProcess("claude", [
       "-p", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose",
       "--model", model, "--tools", "", "--strict-mcp-config", "--no-session-persistence",
       "--disable-slash-commands", "--setting-sources", "", "--system-prompt", system,
-    ], name: "Claude Code")
+    ] + effort, name: "Claude Code")
     let id = ObjectIdentifier(process)
     process.onLine = { [weak self] message in
       guard let self else { return }

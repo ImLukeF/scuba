@@ -14,27 +14,88 @@ final class LiveScreen: NSObject, SCStreamOutput, SCStreamDelegate {
   private var closed = false
   private var generation = 0
 
+  private var revision: UInt64 = 0
+  private var observation = 0
+  private var observer: Task<Void, Never>?
+  private var index: WindowIndex?
+
+  func startObserving() {
+    lock.withLock {
+      guard observer == nil, !closed else { return }
+      let token = observation
+      observer = Task.detached(priority: .utility) { [weak self] in
+        var lastApp: pid_t?
+        while !Task.isCancelled && self != nil {
+          let revision = self?.currentRevision
+          self?.indexFrontWindow(observation: token, lastApp: &lastApp)
+          // Refresh promptly on a change, but limit AX work on moving video.
+          for tick in 1...8 {
+            try? await Task.sleep(for: .milliseconds(30))
+            if Task.isCancelled || (tick >= 3 && self?.currentRevision != revision) { break }
+          }
+        }
+      }
+    }
+  }
+
+  private var currentRevision: UInt64 { lock.withLock { revision } }
+
+  func observing(_ token: Int) -> Bool {
+    lock.withLock { !closed && token == observation && observer != nil }
+  }
+
+  func observe(_ display: Display, observation token: Int) -> UInt64? {
+    lock.withLock {
+      guard !closed, token == observation, observer != nil else { return nil }
+      select(display)
+      return revision
+    }
+  }
+
+  func publish(_ value: WindowIndex, observation token: Int) {
+    lock.withLock {
+      if !closed && token == observation && value.revision == revision { index = value }
+    }
+  }
+
+  func contents(for window: AXUIElement, frame: CGRect?) -> CollectResult? {
+    lock.withLock {
+      guard let index, stream != nil,
+            WindowIndex.usable(sameWindow: CFEqual(index.window, window), sameBounds: index.frame == frame,
+                               changed: index.revision != revision,
+                               age: ProcessInfo.processInfo.systemUptime - index.started) else { return nil }
+      return index.contents
+    }
+  }
+
   static func usable(_ stamp: Double, now: Double, after: Double) -> Bool {
     stamp > after && now >= stamp && now - stamp < 0.18
   }
 
   private static var now: Double { CMClockGetTime(CMClockGetHostTimeClock()).seconds }
 
+  // Called with lock held. Starting an observation doesn't encode a JPEG.
+  private func select(_ display: Display) {
+    if target?.id != display.id || target?.bounds != display.bounds {
+      generation += 1
+      revision &+= 1
+      index = nil
+      let token = generation
+      let previous = stream
+      target = display
+      stream = nil
+      latest = nil
+      queue.async { [weak self] in
+        previous?.stopCapture { _ in }
+        self?.connect(display, token: token)
+      }
+    }
+  }
+
   func snapshot(on display: Display) -> Capture? {
     let buffer: CVPixelBuffer? = lock.withLock {
       guard !closed else { return nil }
-      if target?.id != display.id || target?.bounds != display.bounds {
-        generation += 1
-        let token = generation
-        let previous = stream
-        target = display
-        stream = nil
-        latest = nil
-        queue.async { [weak self] in
-          previous?.stopCapture { _ in }
-          self?.connect(display, token: token)
-        }
-      }
+      select(display)
       guard let (buffer, stamp) = latest, Self.usable(stamp, now: Self.now, after: afterAction) else { return nil }
       return buffer
     }
@@ -89,12 +150,16 @@ final class LiveScreen: NSObject, SCStreamOutput, SCStreamDelegate {
           let buffer = sample.imageBuffer else { return }
     let stamp = sample.presentationTimeStamp.seconds
     lock.withLock {
-      if stream === self.stream && stamp > afterAction { latest = (buffer, stamp) }
+      if stream === self.stream && stamp > afterAction {
+        latest = (buffer, stamp)
+        revision &+= 1
+        index = nil
+      }
     }
   }
 
   func didAct() {
-    lock.withLock { afterAction = Self.now; latest = nil }
+    lock.withLock { afterAction = Self.now; latest = nil; index = nil; revision &+= 1 }
   }
 
   func waitForUpdate() async {
@@ -111,6 +176,11 @@ final class LiveScreen: NSObject, SCStreamOutput, SCStreamDelegate {
   private func reset(closing: Bool) {
     let previous = lock.withLock {
       if closing { closed = true }
+      observer?.cancel()
+      observer = nil
+      observation += 1
+      revision &+= 1
+      index = nil
       generation += 1
       target = nil
       let previous = stream
