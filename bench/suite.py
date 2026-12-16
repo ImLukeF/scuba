@@ -1,0 +1,361 @@
+"""Scuba's job suite: real Mac jobs, checked by script, timed end to end, and raced against a person.
+
+    python3 bench/suite.py                    run every job once with Scuba
+    python3 bench/suite.py --runs 3           three runs each, medians reported
+    python3 bench/suite.py --only note,zip    just those jobs
+    python3 bench/suite.py --engine codex     on another engine
+    python3 bench/suite.py --human            you do each job; Return starts and stops the clock
+    python3 bench/suite.py --list             the jobs
+
+Each job starts from the same state, is checked for real (a file, a reminder, the answer), and is cleaned up after.
+Looks are compared with the fewest a person working from the screen would need. Results go to bench/results/.
+"""
+import argparse
+import json
+import os
+import re
+import shutil
+import statistics
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+HOME = Path.home()
+DESKTOP = HOME / "Desktop"
+RESULTS = Path(__file__).resolve().parent / "results"
+NAME = "Scuba test"
+
+
+def osa(script):
+    """Runs AppleScript and returns its output, or '' if it failed."""
+    done = subprocess.run(["osascript", "-e", script], capture_output=True, text=True, timeout=60)
+    return done.stdout.strip()
+
+
+def running(app):
+    return subprocess.run(["pgrep", "-xq", app]).returncode == 0
+
+
+def quit_app(app):
+    osa(f'tell application "{app}" to quit saving no')
+
+
+def remove(*paths):
+    for path in paths:
+        if path.is_dir():
+            shutil.rmtree(path, ignore_errors=True)
+        elif path.exists():
+            path.unlink()
+
+
+def numbers_in(text):
+    """Every number in a reply, with 'million' and 'k' understood."""
+    found = []
+    for match in re.finditer(r"(\d[\d,]*(?:\.\d+)?)\s*(million|m\b|k\b|thousand)?", text, re.I):
+        value = float(match.group(1).replace(",", ""))
+        unit = (match.group(2) or "").lower()
+        value *= 1_000_000 if unit in ("million", "m") else 1_000 if unit in ("k", "thousand") else 1
+        found.append(value)
+    return found
+
+
+class Job:
+    def __init__(self, key, request, check, fewest, setup=None, cleanup=None, apps=()):
+        self.key, self.request, self.check, self.fewest = key, request, check, fewest
+        self.setup, self.cleanup, self.apps = setup, cleanup, apps
+
+
+# MARK: - The jobs
+
+def reminder_clean():
+    osa(f'tell application "Reminders" to delete (every reminder whose name is "{NAME}: drink water")')
+
+
+def reminder_check(_):
+    due = osa(f'''tell application "Reminders"
+      set found to (every reminder whose name is "{NAME}: drink water")
+      if found is {{}} then return "none"
+      set d to due date of item 1 of found
+      set t to (current date) + 1 * days
+      return ((day of d = day of t) and (month of d = month of t) and (hours of d = 9) and (minutes of d = 0)) as text
+    end tell''')
+    return due == "true", f"reminder: {due or 'unreadable'}"
+
+
+def event_clean():
+    osa(f'''tell application "Calendar"
+      repeat with c in calendars
+        try
+          delete (every event of c whose summary is "{NAME} lunch")
+        end try
+      end repeat
+    end tell''')
+
+
+def event_check(_):
+    found = osa(f'''tell application "Calendar"
+      set t to (current date) + 1 * days
+      repeat with c in calendars
+        try
+          set hits to (every event of c whose summary is "{NAME} lunch")
+          if hits is not {{}} then
+            set e to item 1 of hits
+            set s to start date of e
+            set f to end date of e
+            return ((day of s = day of t) and (hours of s = 12) and (minutes of s = 30) and (hours of f = 13) and (minutes of f = 30)) as text
+          end if
+        end try
+      end repeat
+      return "none"
+    end tell''')
+    return found == "true", f"event: {found or 'unreadable'}"
+
+
+def note_clean():
+    osa(f'tell application "Notes" to delete (every note whose name is "{NAME}")')
+
+
+def note_check(_):
+    body = osa(f'tell application "Notes" to get plaintext of (first note whose name is "{NAME}")')
+    return "gym at 6" in body.lower(), f"note: {body[:60]!r}"
+
+
+FOLDER = DESKTOP / NAME
+FILES = DESKTOP / f"{NAME} Files"
+
+
+def files_setup():
+    remove(FILES, DESKTOP / f"{NAME} Files.zip")
+    FILES.mkdir()
+    for name in ("one.txt", "two.txt", "three.txt"):
+        (FILES / name).write_text(name)
+    for name in ("photo-a.png", "photo-b.png"):
+        subprocess.run(["sips", "-s", "format", "png", "/System/Library/CoreServices/CoreTypes.bundle/Contents/Resources/GenericDocumentIcon.icns",
+                        "--out", str(FILES / name)], capture_output=True)
+
+
+def move_check(_):
+    images = FILES / "Images"
+    moved = sorted(p.name for p in images.glob("*.png")) if images.is_dir() else []
+    left = sorted(p.name for p in FILES.glob("*.png"))
+    texts = sorted(p.name for p in FILES.glob("*.txt"))
+    ok = moved == ["photo-a.png", "photo-b.png"] and not left and len(texts) == 3
+    return ok, f"Images: {moved}, still loose: {left}, texts: {len(texts)}"
+
+
+def textedit_check(_):
+    words = osa('tell application "TextEdit" to if (count of documents) > 0 then get text of document 1')
+    count = len(words.split())
+    return count >= 80 and "water" in words.lower(), f"{count} words"
+
+
+def textedit_clean():
+    osa('tell application "TextEdit" to close (every document whose modified is true) saving no')
+
+
+PDF = DESKTOP / "scuba-test.pdf"
+PNG = DESKTOP / "scuba-test.png"
+
+
+def pdf_setup():
+    remove(PDF, PNG)
+    text = DESKTOP / "scuba-test-source.txt"
+    text.write_text("Scuba test page\n\nWater: 8 glasses a day.\n")
+    with PDF.open("wb") as out:
+        subprocess.run(["/usr/sbin/cupsfilter", str(text)], stdout=out, stderr=subprocess.DEVNULL)
+    remove(text)
+
+
+NEEDLE = HOME / "Documents" / "scuba-test" / "notes" / "old"
+
+
+def needle_setup():
+    remove(HOME / "Documents" / "scuba-test")
+    NEEDLE.mkdir(parents=True)
+    (NEEDLE / "scuba-needle.txt").write_text("The code word is periwinkle-42.\n")
+
+
+def free_space_check(answer):
+    stats = os.statvfs(str(HOME))
+    gigabytes = stats.f_bavail * stats.f_frsize / 1e9
+    said = [n * (1000 if re.search(r"\d\s*TB", answer) else 1) for n in numbers_in(answer)]
+    ok = any(abs(n - gigabytes) <= max(0.25 * gigabytes, 5) for n in said)
+    return ok, f"about {gigabytes:.0f} GB free; said {answer[:80]!r}"
+
+
+appearance = {}
+
+
+def mode_setup():
+    appearance["dark"] = osa('tell application "System Events" to tell appearance preferences to get dark mode') == "true"
+
+
+def mode_request():
+    return "Switch the Mac to light mode." if appearance.get("dark") else "Switch the Mac to dark mode."
+
+
+def mode_check(_):
+    now = osa('tell application "System Events" to tell appearance preferences to get dark mode') == "true"
+    return now != appearance["dark"], f"dark mode {'on' if now else 'off'}"
+
+
+def mode_clean():
+    if "dark" in appearance:
+        osa(f'tell application "System Events" to tell appearance preferences to set dark mode to {str(appearance["dark"]).lower()}')
+
+
+volume = {}
+
+
+def volume_setup():
+    volume["was"] = osa("output volume of (get volume settings)")
+
+
+def volume_check(_):
+    now = osa("output volume of (get volume settings)")
+    return now.isdigit() and abs(int(now) - 30) <= 3, f"volume {now}"
+
+
+def volume_clean():
+    if volume.get("was", "").isdigit():
+        osa(f"set volume output volume {volume['was']}")
+
+
+JOBS = [
+    Job("reminder", f"Add a reminder called {NAME}: drink water, due tomorrow at 9am.", reminder_check, 1,
+        setup=reminder_clean, cleanup=reminder_clean, apps=("Reminders",)),
+    Job("event", f"Add a calendar event called {NAME} lunch tomorrow from 12:30 to 1:30pm.", event_check, 1,
+        setup=event_clean, cleanup=event_clean, apps=("Calendar",)),
+    Job("note", f"Make a new note in Notes called {NAME} that says Gym at 6.", note_check, 1,
+        setup=note_clean, cleanup=note_clean, apps=("Notes",)),
+    Job("folder", f"Make a new folder on the Desktop called {NAME}.", lambda _: (FOLDER.is_dir(), "folder"), 1,
+        setup=lambda: remove(FOLDER), cleanup=lambda: remove(FOLDER)),
+    Job("rename", "Rename scuba-test-draft.txt on the Desktop to scuba-test-final.txt.",
+        lambda _: ((DESKTOP / "scuba-test-final.txt").exists() and not (DESKTOP / "scuba-test-draft.txt").exists(), "renamed"), 1,
+        setup=lambda: (remove(DESKTOP / "scuba-test-final.txt"), (DESKTOP / "scuba-test-draft.txt").write_text("draft")),
+        cleanup=lambda: remove(DESKTOP / "scuba-test-final.txt", DESKTOP / "scuba-test-draft.txt")),
+    Job("sort", f"In the {NAME} Files folder on the Desktop, put the PNG files into a new folder called Images.",
+        move_check, 1, setup=files_setup, cleanup=lambda: remove(FILES)),
+    Job("zip", f"Compress the {NAME} Files folder on the Desktop into a zip file.",
+        lambda _: ((DESKTOP / f"{NAME} Files.zip").exists(), "zip"), 1,
+        setup=files_setup, cleanup=lambda: remove(FILES, DESKTOP / f"{NAME} Files.zip")),
+    Job("write", "Open TextEdit and write a new 100-word note about drinking enough water.", textedit_check, 1,
+        cleanup=textedit_clean, apps=("TextEdit",)),
+    Job("export", "Open scuba-test.pdf from the Desktop in Preview and export it as a PNG to the Desktop.",
+        lambda _: (PNG.exists(), "png"), 2, setup=pdf_setup, cleanup=lambda: remove(PDF, PNG), apps=("Preview",)),
+    Job("sum", "Use Calculator to work out 1234 times 5678 and tell me the answer.",
+        lambda answer: (7006652 in numbers_in(answer), answer[:60]), 2, apps=("Calculator",)),
+    Job("lookup", "Look up the population of Tasmania on the web and tell me the number.",
+        lambda answer: (any(500_000 <= n <= 650_000 for n in numbers_in(answer)), answer[:80]), 2),
+    Job("find", "Find the file called scuba-needle.txt somewhere in my Documents folder and tell me the code word in it.",
+        lambda answer: ("periwinkle-42" in answer.lower(), answer[:80]), 2,
+        setup=needle_setup, cleanup=lambda: remove(HOME / "Documents" / "scuba-test")),
+    Job("space", "How much free disk space does this Mac have?", free_space_check, 2),
+    Job("appearance", mode_request, mode_check, 1, setup=mode_setup, cleanup=mode_clean),
+    Job("volume", "Set the Mac's volume to 30%.", volume_check, 1, setup=volume_setup, cleanup=volume_clean),
+]
+
+
+# MARK: - Running
+
+def run_scuba(request, engine):
+    """Has Scuba do the job; returns (answer, looks)."""
+    command = ["scuba", "do", request, "--timings"] + (["--engine", engine] if engine else [])
+    done = subprocess.run(command, capture_output=True, text=True, timeout=240)
+    lines = done.stdout.splitlines()
+    looks = max([int(m.group(1)) for line in lines for m in [re.match(r"⏱ step (\d+):", line)] if m] or [0])
+    answer = "\n".join(line for line in lines if not line.startswith(("·", "⏱"))).strip() or done.stderr.strip()
+    return answer, looks
+
+
+def run_human(request):
+    print(f"\n  {request}")
+    input("  Press Return to start… ")
+    started = time.time()
+    input("  Do it, then press Return the moment you're done. ")
+    took = time.time() - started
+    answer = input("  If it asked a question, type the answer (or just Return): ")
+    return answer, took
+
+
+def one(job, engine, human):
+    request = job.request() if callable(job.request) else job.request
+    open_before = {app: running(app) for app in job.apps}
+    if job.setup:
+        job.setup()
+    time.sleep(0.5)
+    looks, took = None, 0.0
+    try:
+        if human:
+            answer, took = run_human(request)
+        else:
+            started = time.time()
+            answer, looks = run_scuba(request, engine)
+            took = time.time() - started
+        time.sleep(0.5)
+        ok, detail = job.check(answer)
+    except (subprocess.SubprocessError, OSError) as error:
+        ok, detail = False, f"couldn't run: {error}"
+    finally:
+        if job.cleanup:
+            job.cleanup()
+        for app, was in open_before.items():
+            if not was:
+                quit_app(app)
+    return {"job": job.key, "ok": ok, "seconds": round(took, 1), "looks": looks, "fewest": job.fewest, "detail": detail}
+
+
+def main():
+    parser = argparse.ArgumentParser(description="Scuba's job suite.")
+    parser.add_argument("--runs", type=int, default=1)
+    parser.add_argument("--only", default="")
+    parser.add_argument("--engine", default="")
+    parser.add_argument("--human", action="store_true")
+    parser.add_argument("--list", action="store_true")
+    args = parser.parse_args()
+    if args.list:
+        for job in JOBS:
+            print(f"{job.key:11} {job.request() if callable(job.request) else job.request}")
+        return
+    chosen = [job for job in JOBS if not args.only or job.key in args.only.split(",")]
+    who = "human" if args.human else (args.engine or "scuba")
+    runs = []
+    for round_ in range(1, (1 if args.human else args.runs) + 1):
+        for job in chosen:
+            if not args.human:
+                print(f"[{round_}/{args.runs}] {job.key}…", end=" ", flush=True)
+            result = one(job, args.engine, args.human)
+            runs.append(result)
+            looks = f", {result['looks']} looks (fewest {result['fewest']})" if result["looks"] is not None else ""
+            print(f"{'✓' if result['ok'] else '✗'} {result['seconds']}s{looks}  {result['detail']}")
+
+    RESULTS.mkdir(exist_ok=True)
+    stamp = time.strftime("%Y-%m-%d-%H%M")
+    (RESULTS / f"{stamp}-{who}.json").write_text(json.dumps(runs, indent=2))
+    human = {}
+    humans = sorted(RESULTS.glob("*-human.json"))
+    if humans and not args.human:
+        human = {r["job"]: r for r in json.loads(humans[-1].read_text())}
+
+    print(f"\n{'job':11} {'done':>5} {'time':>7} {'looks':>6} {'fewest':>6} {'you':>7}")
+    times, extra, passed = [], [], 0
+    for job in chosen:
+        mine = [r for r in runs if r["job"] == job.key]
+        good = sum(r["ok"] for r in mine)
+        passed += good
+        seconds = statistics.median(r["seconds"] for r in mine)
+        times.append(seconds)
+        looks = [r["looks"] for r in mine if r["looks"]]
+        look = statistics.median(looks) if looks else None
+        if look:
+            extra.append(look / job.fewest)
+        you = human.get(job.key)
+        you_text = f"{you['seconds']}s" if you and you["ok"] else "-"
+        print(f"{job.key:11} {good}/{len(mine):<3} {seconds:6.1f}s {look if look else '-':>6} {job.fewest:>6} {you_text:>7}")
+    print(f"\nDone right: {passed}/{len(runs)}   median time: {statistics.median(times):.1f}s"
+          + (f"   looks vs fewest: {statistics.mean(extra):.1f}x" if extra else ""))
+
+
+if __name__ == "__main__":
+    main()
