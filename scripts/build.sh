@@ -6,8 +6,14 @@ cd "$(dirname "$0")/.."
 swift build -c release
 app=build/Scuba.app
 rm -rf "$app"
-mkdir -p "$app/Contents/MacOS"
+mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
 cp .build/release/scuba "$app/Contents/MacOS/scuba"
+icon=.build/AppIcon.icns
+if [[ ! -f "$icon" || scripts/icon.swift -nt "$icon" || Sources/scuba/Mark.swift -nt "$icon" ]]; then
+  swiftc -O -parse-as-library Sources/scuba/Mark.swift scripts/icon.swift -o .build/make-icon
+  .build/make-icon "$icon"
+fi
+cp "$icon" "$app/Contents/Resources/AppIcon.icns"
 version="1.0.$(git rev-list --count HEAD 2>/dev/null || echo 0)"
 cat > "$app/Contents/Info.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
@@ -18,6 +24,7 @@ cat > "$app/Contents/Info.plist" <<PLIST
   <key>CFBundleDisplayName</key><string>Scuba</string>
   <key>CFBundleIdentifier</key><string>app.heyparley.scuba</string>
   <key>CFBundleExecutable</key><string>scuba</string>
+  <key>CFBundleIconFile</key><string>AppIcon</string>
   <key>CFBundlePackageType</key><string>APPL</string>
   <key>CFBundleShortVersionString</key><string>$version</string>
   <key>CFBundleVersion</key><string>$version</string>
