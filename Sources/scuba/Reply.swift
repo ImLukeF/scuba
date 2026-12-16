@@ -44,7 +44,7 @@ struct ReplyReader {
     return nil
   }
 
-  private static func unescaped(_ text: Substring) -> String { text.replacingOccurrences(of: "\\n", with: "\n") }
+  private static func unescaped(_ text: Substring) -> String { text.replacingOccurrences(of: "\\n", with: "\n").replacingOccurrences(of: "\\t", with: "\t") }
 
   /// Types the whole words of an open `type` line, leaving the one still being written.
   private mutating func typeAhead() {
@@ -145,7 +145,7 @@ struct ReplyReader {
       if rest.isEmpty { return ["type": "wait"] }
       if let spot, spot.count == 1 { return ["type": "wait", "ms": Int(spot[0])] }
       if words.first == "app", words.count > 1 { return ["type": "wait_for", "app": unquoted(words[1])] }
-      if words.first == "change", let spot = numbers(words.count > 1 ? words[1] : "") {
+      if let spot = words.first == "change" ? numbers(words.count > 1 ? words[1] : "") : spot {
         var wait: [String: Any] = spot.count >= 4 ? area(spot.prefix(4)) : [:]
         wait["type"] = "wait_for_change"
         if spot.count == 1 || spot.count == 5 { wait["seconds"] = spot.last }

@@ -1248,6 +1248,7 @@ func typeText(_ text: String, submit: Bool) throws {
   for character in text {
     if isTakeoverTripped() { throw fail("Stopped: You took control.") }
     if character == "\n" { try pressKey("shift+return"); continue }
+    if character == "\t" { try pressKey("tab"); continue }
     let units = Array(String(character).utf16)
     for down in [true, false] {
       let event = CGEvent(keyboardEventSource: source, virtualKey: keyCodes[character.lowercased()] ?? 0, keyDown: down)
@@ -1337,7 +1338,7 @@ func fill(_ ref: Ref, with text: String) throws {
 
 /// Chooses from a dropdown, in any app or page that lists its options, and makes sure the choice landed.
 func pick(_ option: String, from ref: Ref) throws {
-  let landed = { axString(ax(ref.element, kAXValueAttribute)).map { plain($0).contains(plain(option)) } ?? true }
+  let landed = { axString(ax(ref.element, kAXValueAttribute)).map { mentions($0, option) } ?? true }
   for _ in 1...2 {
     try choose(option, from: ref)
     // Until the menu has gone, the next click is lost.

@@ -69,6 +69,12 @@ struct ReplyTests {
     #expect(read("scroll down").actions[0]["type"] as? String == "unknown")
   }
 
+  @Test func aPartOfAWordIsNotAMatch() {
+    #expect(mentions("Light mode", "light") && mentions("Use Light", "Light") && mentions("7:00pm", "7:00 pm"))
+    #expect(!mentions("Spotlight", "Light") && !mentions("127.0.0.1:8766", "7:00"))
+    #expect(plain("Export...") == plain("Export…") && plain("Don't Save") == plain("Don’t Save"))
+  }
+
   @Test func measuredSilenceIsBoundedAndRechecked() {
     #expect(SpeechEndpoint.delay(sinceTranscript: 0, sinceSound: nil) == 0.65)
     #expect(SpeechEndpoint.delay(sinceTranscript: 0, sinceSound: 0.5) == 0.35)

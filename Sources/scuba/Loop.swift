@@ -41,7 +41,7 @@ click 640 400 — click that spot in the screenshot
 click "New Folder" — click whatever says that, once it's on screen (waits up to 3s). Use it after the screen changes, \
 when you know what the next control will say. Menus too: click "File", then click "Export…".
 double …, right … — the same targets, double-clicked or right-clicked
-type Ada Lovelace — type to the end of the line wherever the keyboard is; \\n makes a new line
+type Ada Lovelace — type to the end of the line wherever the keyboard is; \\n makes a new line, \\t presses Tab
 enter weather melbourne — type, then press Return
 fill e5 ada@example.com — click into a field and replace what's in it
 pick e50 7:00pm — choose from a dropdown (PopUpButton or ComboBox) by what the option says, without opening it first. \
@@ -97,8 +97,8 @@ final class ActionRunner {
   var ran: Int { lock.withLock { finished } }
   var offered: Int { lock.withLock { started } }
 
-  /// Actions that change what's on screen whenever they work.
-  private let showing: Set<String> = ["click", "click_ref", "click_text", "type", "fill", "pick", "drag"]
+  /// Actions that change what's on screen whenever they work. Even a silent shortcut flashes its menu.
+  private let showing: Set<String> = ["click", "click_ref", "click_text", "type", "fill", "pick", "drag", "key"]
 
   /// Starts every action in `all` that hasn't been started yet.
   func offer(_ all: [[String: Any]]) {

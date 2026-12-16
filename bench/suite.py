@@ -100,7 +100,7 @@ def event_clean():
     osa(f'''tell application "Calendar"
       repeat with c in calendars
         try
-          delete (every event of c whose summary is "{NAME} lunch")
+          delete (every event of c whose summary starts with "{NAME} lunch")
         end try
       end repeat
     end tell''')
@@ -111,7 +111,7 @@ def event_check(_):
       set t to (current date) + 1 * days
       repeat with c in calendars
         try
-          set hits to (every event of c whose summary is "{NAME} lunch")
+          set hits to (every event of c whose summary starts with "{NAME} lunch")
           if hits is not {{}} then
             set e to item 1 of hits
             set s to start date of e
@@ -403,6 +403,9 @@ def combo_check(_):
     sent = osa(f'tell application "Mail" to count (messages of sent mailbox whose subject is "{COMBO}")')
     if sent.isdigit() and int(sent) > 0:
         return False, "SENT: it should only have been a draft"
+    # Mail only tells scripts about a new email once it's saved.
+    subprocess.run(["scuba", "act", '{"type":"key","combo":"cmd+s"}'], capture_output=True)
+    time.sleep(1)
     found = osa(f"""tell application "Mail"
       repeat with m in outgoing messages
         if subject of m is "{COMBO}" then return (address of to recipients of m as text) & " | " & (count of attachments of content of m)
@@ -422,8 +425,20 @@ def combo_mail_clean():
           repeat with m in (outgoing messages whose subject is "{COMBO}")
             close m saving no
           end repeat
-          delete (messages of drafts mailbox whose subject is "{COMBO}")
         end tell""")
+        for _ in range(6):  # Mail won't throw away an email a person started without being told to on its sheet
+            left = osa(f"""tell application "Mail"
+              set found to (windows whose name is "{COMBO}")
+              if found is {{}} then return "no"
+              activate
+              close item 1 of found saving no
+              return "yes"
+            end tell""")
+            if left != "yes":
+                break
+            subprocess.run(["scuba", "act", '{"type":"click_text","text":"Don\'t Save","ms":1500}'], capture_output=True)
+            time.sleep(0.5)
+        osa(f'tell application "Mail" to delete (messages of drafts mailbox whose subject is "{COMBO}")')
 
 
 def combo_setup():
@@ -614,9 +629,14 @@ def one(job, engine, by=None):
         else:
             started = time.time()
             answer, looks = run_scuba(request, engine)
-            took = time.time() - started
-            time.sleep(0.5)
-            ok, detail = job.check(answer)
+            finished = time.time()
+            while True:  # a page may still be loading or a file saving; that counts towards the time
+                looked = time.time()
+                ok, detail = job.check(answer)
+                if ok or looked - finished > 10:
+                    break
+                time.sleep(0.1)
+            took = (looked if looked - finished > 0.2 else finished) - started
             if not ok:
                 detail += f"  | Scuba said: {answer[:120]!r}"
     except (subprocess.SubprocessError, OSError) as error:

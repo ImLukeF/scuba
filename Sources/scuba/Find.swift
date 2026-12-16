@@ -44,18 +44,37 @@ private func menuBarItem(saying text: String) -> Ref? {
   return Ref(element: found, frame: axFrame(found) ?? .zero, role: kAXMenuBarItemRole, name: "\"\(text)\"")
 }
 
-/// Words as they're compared: without case or spaces, so "7:00 pm" finds "7:00pm", and with "…" the same as "...".
-func plain(_ text: String) -> String {
-  text.precomposedStringWithCompatibilityMapping.lowercased().filter { !$0.isWhitespace }
+/// Text with its typography evened out: no case, "…" the same as "...", curly quotes the same as straight ones.
+private func even(_ text: String) -> String {
+  let straight: [Character: Character] = ["’": "'", "‘": "'", "“": "\"", "”": "\""]
+  return String(text.precomposedStringWithCompatibilityMapping.lowercased().map { straight[$0] ?? $0 })
 }
 
-/// The best match for `text`: one that says exactly that first, else the first that contains it.
+/// Words as they're compared: evened out and without spaces, so "7:00 pm" finds "7:00pm".
+func plain(_ text: String) -> String { even(text).filter { !$0.isWhitespace } }
+
+/// Whether `text` says `wanted` somewhere, starting at the start of a word: "light" is in "Light mode" but not "Spotlight".
+func mentions(_ text: String, _ wanted: String) -> Bool {
+  if plain(text).hasPrefix(plain(wanted)) { return true }
+  let whole = even(text)
+  let part = even(wanted).trimmingCharacters(in: .whitespacesAndNewlines)
+  var from = whole.startIndex
+  while let found = whole.range(of: part, range: from..<whole.endIndex) {
+    if found.lowerBound == whole.startIndex { return true }
+    let before = whole[whole.index(before: found.lowerBound)]
+    if !before.isLetter && !before.isNumber { return true }
+    from = whole.index(after: found.lowerBound)
+  }
+  return false
+}
+
+/// The best match for `text`: one that says exactly that first, else the first that mentions it.
 private func best<T>(_ text: String, in items: [T], exactly: Bool = false, says: (T) -> [String]) -> T? {
   let wanted = plain(text)
   guard !wanted.isEmpty else { return nil }
-  let read = items.map { ($0, says($0).map(plain)) }
-  if let same = read.first(where: { $0.1.contains(wanted) }) { return same.0 }
-  return exactly ? nil : read.first { $0.1.contains { $0.contains(wanted) } }?.0
+  let read = items.map { ($0, says($0)) }
+  if let same = read.first(where: { $0.1.contains { plain($0) == wanted } }) { return same.0 }
+  return exactly ? nil : read.first { $0.1.contains { mentions($0, text) } }?.0
 }
 
 /// The control whose label, value or placeholder says `text`.
@@ -98,9 +117,12 @@ private func waitLimit(_ action: [String: Any], default seconds: Double) -> Doub
 func clickText(_ action: [String: Any], hud: Bool) throws -> String {
   let text = action["text"] as? String ?? ""
   var target: Ref?
+  let started = Date()
   waitUntil(seconds: waitLimit(action, default: 3)) {
     let now = frontWindowNow()
-    target = now.flatMap { control(saying: text, in: $0, exactly: true) } ?? menuBarItem(saying: text) ?? now.flatMap { control(saying: text, in: $0) }
+    target = now.flatMap { control(saying: text, in: $0, exactly: true) } ?? menuBarItem(saying: text)
+    // Something that only mentions the words will do once the thing that says them has had time to show up.
+    if target == nil, Date().timeIntervalSince(started) > 0.6 { target = now.flatMap { control(saying: text, in: $0) } }
     return target != nil
   }
   guard let target else { throw fail("Nothing saying \"\(text)\" showed up in the front window.") }
@@ -123,11 +145,11 @@ func waitFor(_ action: [String: Any]) throws -> String {
     guard ready else { throw fail("\(name) didn't come to the front.") }
     return "ready"
   }
-  let text = (action["text"] as? String ?? "").lowercased()
-  guard !text.isEmpty else { throw fail("wait_for needs text or app.") }
+  let text = action["text"] as? String ?? ""
+  guard !plain(text).isEmpty else { throw fail("wait_for needs text or app.") }
   let ready = waitUntil(seconds: limit) {
     guard let now = frontWindowNow() else { return false }
-    return control(saying: text, in: now) != nil || now.text.contains { $0.lowercased().contains(text) }
+    return control(saying: text, in: now) != nil || now.text.contains { mentions($0, text) }
   }
   guard ready else { throw fail("\"\(text)\" didn't show up.") }
   return "ready"
