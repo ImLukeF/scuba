@@ -252,7 +252,7 @@ def volume_clean():
 
 
 # Everyday jobs across apps. Chrome tabs and Desktop files a job makes are cleaned up; nothing else is touched.
-chrome = {"tabs": set()}
+chrome = {"tabs": None}
 
 
 def chrome_tabs():
@@ -266,10 +266,13 @@ def chrome_setup():
 
 
 def chrome_clean():
+    if chrome["tabs"] is None:
+        return
     keep = json.dumps(sorted(chrome["tabs"]))
     osa_js('var c = Application("Google Chrome"); if (c.running()) { var keep = ' + keep + '; '
            'c.windows().forEach(function (w) { w.tabs().forEach(function (t) { '
            'if (keep.indexOf(t.id()) < 0) { t.close(); } }); }); }')
+    chrome["tabs"] = None
 
 
 def chrome_url():
@@ -287,7 +290,7 @@ def youtube_check(_):
     return "youtube.com/results" in url and "lo" in url.lower(), url[:90]
 
 
-desktop = {"before": set()}
+desktop = {"before": None}
 
 
 def desktop_setup():
@@ -309,8 +312,11 @@ def image_check(_):
 
 
 def desktop_clean():
+    if desktop["before"] is None:
+        return
     for path in set(DESKTOP.iterdir()) - desktop["before"]:
         remove(path)
+    desktop["before"] = None
 
 
 def reef_clean():
@@ -362,6 +368,46 @@ def everyday_clean():
     desktop_clean()
 
 
+COMBO = f"{NAME} directions"
+
+
+def combo_check(_):
+    sent = osa(f'tell application "Mail" to count (messages of sent mailbox whose subject is "{COMBO}")')
+    if sent.isdigit() and int(sent) > 0:
+        return False, "SENT: it should only have been a draft"
+    found = osa(f"""tell application "Mail"
+      repeat with m in outgoing messages
+        if subject of m is "{COMBO}" then return (address of to recipients of m as text) & " | " & (count of attachments of content of m)
+      end repeat
+      set found to (messages of drafts mailbox whose subject is "{COMBO}")
+      if found is not {{}} then return (address of to recipients of item 1 of found as text) & " | " & (count of mail attachments of item 1 of found)
+      return ""
+    end tell""")
+    attached = found.rsplit("| ", 1)[-1].strip()
+    ok = "test@example.com" in found and attached.isdigit() and int(attached) > 0
+    return ok, f"draft: {found!r}"
+
+
+def combo_mail_clean():
+    if running("Mail"):
+        osa(f"""tell application "Mail"
+          repeat with m in (outgoing messages whose subject is "{COMBO}")
+            close m saving no
+          end repeat
+          delete (messages of drafts mailbox whose subject is "{COMBO}")
+        end tell""")
+
+
+def combo_setup():
+    combo_mail_clean()
+    everyday_setup()
+
+
+def combo_clean():
+    combo_mail_clean()
+    everyday_clean()
+
+
 JOBS = [
     Job("reminder", f"Add a reminder called {NAME}: drink water, due tomorrow at 9am.", reminder_check, 1,
         setup=reminder_clean, cleanup=reminder_clean, apps=("Reminders",)),
@@ -405,6 +451,9 @@ JOBS = [
         apps=("Notes",)),
     Job("email", f"Write an email in Mail to test@example.com with the subject {SUBJECT} saying I'll be 10 minutes late. "
         "Leave it as a draft; don't send it.", email_check, 1, setup=email_clean, cleanup=email_clean, apps=("Mail",)),
+    Job("combo", "Get directions in Google Maps from Melbourne Central to the MCG, take a screenshot of them, and put it "
+        f"in a Mail draft to test@example.com with the subject {COMBO}. Don't send it.", combo_check, 2,
+        setup=combo_setup, cleanup=combo_clean, apps=("Mail",)),
 ]
 
 
@@ -446,6 +495,8 @@ def one(job, engine, human):
             took = time.time() - started
         time.sleep(0.5)
         ok, detail = job.check(answer)
+        if not ok and not human:
+            detail += f"  | Scuba said: {answer[:120]!r}"
     except (subprocess.SubprocessError, OSError) as error:
         ok, detail = False, f"couldn't run: {error}"
     finally:
