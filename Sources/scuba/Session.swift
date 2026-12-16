@@ -88,6 +88,8 @@ final class MacSession: TaskSession, @unchecked Sendable {
                present: @MainActor @Sendable ([ScreenCard]) -> Void,
                status: @escaping (String) -> Void) async -> Outcome {
     let head = await claim(request)
+    // A takeover stops the request it happened in, not the next one: the session outlives requests.
+    _ = startTakeover()
     let outcome = await runTask(request, session: self, head: app == nil ? head : nil, app: app, region: region,
                                 exclude: overlayWindowIDs, present: present, status: status)
     lock.withLock { busy = false }
@@ -137,7 +139,7 @@ final class Draft: @unchecked Sendable {
         let prompt = stepPrompt(request, step: 1, screen: screen, region: region, session: session, trace: [])
         let brain = session.brain
         let reply = try await withTimeout(brain.stepTimeout, "The engine") {
-          try await brain.ask(system: loopSystem, prompt: prompt, jpeg: image, session: session.id) { [self] piece in
+          try await brain.ask(system: loopSystem, prompt: prompt, images: [image], session: session.id) { [self] piece in
             lock.withLock {
               text += piece
               sink?(piece)

@@ -99,7 +99,8 @@ final class Server {
           return
         }
         let outcome = await job.value
-        reply(["ok": outcome.ok, "result": outcome.result, "steps": outcome.steps, "seconds": outcome.seconds])
+        reply(["ok": outcome.ok, "result": outcome.result, "steps": outcome.steps, "seconds": outcome.seconds,
+               "timings": outcome.timings])
       }
       done.wait()
     default:

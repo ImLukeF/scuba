@@ -54,6 +54,8 @@ scuba act '{"type":"click_ref","ref":"e12"}'          # act on the refs from the
 Two tests of how fast Scuba sees and acts: `scripts/bench.sh reaction` (click a dot the moment it turns green) and
 `scripts/bench.sh perception` (remember numbers flashed faster each round). Each opens the test in your browser, has
 Scuba take it, and prints the score.
+`scripts/tasks.sh` times everyday jobs end to end (a new folder, a short note, a sum, a web lookup) and tidies up
+after each.
 
 ## Licence
 

@@ -22,7 +22,7 @@ sleep 0.5
 open "http://127.0.0.1:$port/?test=$test"
 sleep 2
 started=$(date +%s)
-scuba do "$request" || true
+scuba do "$request" --timings || true
 echo "Scuba took $(( $(date +%s) - started ))s in all."
 
 for _ in $(seq 1 20); do [[ -s "$result" ]] && break; sleep 0.5; done

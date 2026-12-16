@@ -67,9 +67,13 @@ enum CLI {
         guard let region = parseRegion(raw) else { return problem("--region x,y,w,h in screen points") }
         request["region"] = region
       }
+      let timings = rest.contains("--timings")
       return send(request) { reply in
         if let status = reply["status"] as? String { print("· \(status)") }
-        else if let result = reply["result"] as? String { print(result) }
+        else if let result = reply["result"] as? String {
+          print(result)
+          if timings { for line in reply["timings"] as? [String] ?? [] { print("⏱ \(line)") } }
+        }
       }
     default:
       print(usage)

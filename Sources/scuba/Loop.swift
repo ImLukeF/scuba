@@ -14,6 +14,16 @@ struct Outcome {
   let steps: Int
   let seconds: Double
   var isAnswer = true
+  /// How long each step spent looking, waiting for the engine and acting.
+  var timings: [String] = []
+}
+
+/// Collects a line of timings per step.
+final class StepClock: @unchecked Sendable {
+  private let lock = NSLock()
+  private var lines: [String] = []
+  func note(_ line: String) { lock.withLock { lines.append(line) } }
+  var all: [String] { lock.withLock { lines } }
 }
 
 /// A part of the screen the user picked, in screen points (top-left origin).
@@ -24,11 +34,11 @@ You are Scuba. You use this Mac for the user like an expert who knows every app,
 quietly and correctly. Each turn you get a screenshot plus the front window's controls (refs like e12) and visible text.
 
 Reply with one JSON object, keys in this order:
-{"say":"","actions":[],"done":false,"result":"","tell":false}
+{"actions":[],"say":"","done":false,"result":"","tell":false}
 
-- say: a few words on what you're doing now, shown in Scuba's small toolbar.
-- actions: each one runs the moment you finish writing it. Plan the whole request, up to 12 actions, not just the next \
+- actions: each one runs the moment you finish writing it, so write them first. Plan the whole request, up to 12 actions, not just the next \
 step. Every extra look costs the user a second.
+- say: a few words on what you're doing, shown in Scuba's small toolbar.
 - done: true when the request will be finished once these actions run, or needs no action. Otherwise you get a new \
 screenshot after the actions and continue.
 - result: when done, one short line: the answer to a question, or what you did.
@@ -60,6 +70,12 @@ next turn
 Use it after the screen changes, when you know what the next control will say.
 - {"type":"wait_for","app":"Notes"} or {"type":"wait_for","text":"Inbox"} wait (up to 5s) until the app is in front or \
 the text shows in its window
+- {"type":"wait_for_change","x":100,"y":200,"w":300,"h":300,"seconds":10} wait until that part of the screenshot \
+changes (returns within a frame), when no text or app tells you something has happened. Leave out x/y/w/h for the \
+whole screen.
+- {"type":"watch","x":100,"y":200,"w":300,"h":300,"seconds":5} record that part of the screen for a while; your next \
+picture shows every moment that changed, in order, with times, instead of a screenshot. Use it to see things that \
+move or flash too fast for screenshots. Start watching in the same reply as whatever sets it off.
 - {"type":"wait","ms":400} only when nothing else tells you the screen has settled
 
 Work like a power user: open things directly, use keyboard shortcuts and address bars, and prefer refs to pixel clicks. \
@@ -167,6 +183,7 @@ final class ActionRunner {
   private var waiters: [CheckedContinuation<Void, Never>] = []
 
   var ran: Int { lock.withLock { finished } }
+  var offered: Int { lock.withLock { started } }
 
   /// Starts every action in `all` that hasn't been started yet.
   func offer(_ all: [[String: Any]]) {
@@ -321,6 +338,8 @@ func said(_ action: [String: Any]) -> String {
   case "applescript": return "Running a script"
   case "click_text": return "Clicking \"\(String((action["text"] as? String ?? "").prefix(40)))\""
   case "wait_for": return "Waiting for \((action["app"] ?? action["text"]) as? String ?? "the screen")"
+  case "wait_for_change": return "Waiting for a change"
+  case "watch": return "Watching"
   case "wait": return "Waiting"
   default: return type
   }
@@ -358,7 +377,21 @@ func runTask(
   exclude: @escaping () -> [Int] = { [] },
   present: @MainActor @Sendable ([ScreenCard]) -> Void, status: @escaping (String) -> Void
 ) async -> Outcome {
+  let clock = StepClock()
+  var outcome = await runSteps(task, session: session, head: head, app: app, region: region, exclude: exclude,
+                               present: present, status: status, clock: clock)
+  outcome.timings = clock.all
+  return outcome
+}
+
+private func runSteps(
+  _ task: String, session: MacSession, head: Draft?, app: String?, region: Region?,
+  exclude: @escaping () -> [Int],
+  present: @MainActor @Sendable ([ScreenCard]) -> Void, status: @escaping (String) -> Void, clock: StepClock
+) async -> Outcome {
   let started = Date()
+  let since = { (from: Date) in Int(Date().timeIntervalSince(from) * 1000) }
+  _ = Watched.shared.take()
   let seconds = { (Date().timeIntervalSince(started) * 10).rounded() / 10 }
   let stopped = { Task.isCancelled || isTakeoverTripped() }
   let brain = session.brain
@@ -378,6 +411,8 @@ func runTask(
     let draft = step == 1 ? head : nil
     var screen: [String: Any] = [:]
     let ask: (@escaping (String) -> Void) async throws -> String
+    let lookStarted = Date()
+    var looked = 0
     if let draft {
       ask = { onText in try await draft.follow(onText) }
     } else {
@@ -388,15 +423,24 @@ func runTask(
       } catch {
         return Outcome(ok: false, result: (error as? Failure)?.message ?? error.localizedDescription, steps: step - 1, seconds: seconds())
       }
-      let prompt = stepPrompt(task, step: step, screen: screen, region: region, session: session, trace: trace)
+      var prompt = stepPrompt(task, step: step, screen: screen, region: region, session: session, trace: trace)
+      var images = [image]
+      if let watched = Watched.shared.take() {
+        images.append(watched.jpeg)
+        prompt = "The second picture is the \(watched.count) different moments you watched, in order, numbered with the "
+          + "time since watching began. The first is the screen now.\n\n" + prompt
+      }
+      looked = since(lookStarted)
       let wait = min(brain.stepTimeout, max(1, totalTimeout - Date().timeIntervalSince(started)))
       ask = { onText in
         try await withTimeout(wait, "The engine") {
-          try await brain.ask(system: loopSystem, prompt: prompt, jpeg: image, session: session.id, onText: onText)
+          try await brain.ask(system: loopSystem, prompt: prompt, images: images, session: session.id, onText: onText)
         }
       }
     }
     let runner = ActionRunner()
+    let askStarted = Date()
+    var firstAction: Int?
     var reader = ReplyReader()
     let readerLock = NSLock()
     var announced = false
@@ -408,10 +452,14 @@ func runTask(
           return (reader.say, reader.actions)
         }
         if let say, !announced, !say.isEmpty { announced = true; status(say) }
+        if !announced, actions.count > runner.offered, let last = actions.last { status(said(last)) }
+        if firstAction == nil, !actions.isEmpty { firstAction = since(askStarted) }
         runner.offer(actions)
       }
       if let draft { screen = draft.screen }
       decision = try parseDecision(raw)
+      clock.note("step \(step): look \(looked)ms, engine \(since(askStarted))ms"
+        + (firstAction.map { " (first action at \($0)ms)" } ?? ""))
       session.primed = brain.stateful
     } catch {
       await runner.settle()
@@ -431,6 +479,7 @@ func runTask(
                                             hints: ScreenCard.resolve(decision.hints, screen: screen, region: region)))
     }
     await runner.settle()
+    if !decision.actions.isEmpty { clock.note("step \(step): actions done \(since(askStarted))ms after asking") }
     if stopped() { return Outcome(ok: false, result: "Stopped: you took over.", steps: step, seconds: seconds()) }
     if decision.actions.isEmpty {
       if decision.done {
@@ -449,14 +498,15 @@ func runTask(
     } else {
       failures = 0
     }
-    if !runner.outputs.isEmpty { line += "\nScript output: " + runner.outputs.joined(separator: "\n") }
+    if !runner.outputs.isEmpty { line += "\nOutput: " + runner.outputs.joined(separator: "\n") }
     trace.append(line)
     if decision.done && runner.failure == nil && runner.outputs.isEmpty {
       return Outcome(ok: true, result: decision.result.isEmpty ? decision.say : decision.result, steps: step,
         seconds: seconds(), isAnswer: decision.tell)
     }
-    // Give the screen a moment to show what the actions did before looking again.
-    try? await Task.sleep(nanoseconds: 150_000_000)
+    // Give the screen a moment to show what the actions did before looking again, unless the last action waited for it.
+    let waited: Set<String> = ["wait", "wait_for", "wait_for_change", "click_text", "watch"]
+    if !waited.contains(decision.actions.last?["type"] as? String ?? "") { try? await Task.sleep(nanoseconds: 150_000_000) }
   }
   return Outcome(ok: false, result: "Stopped after \(trace.count) steps without finishing.", steps: trace.count, seconds: seconds())
 }

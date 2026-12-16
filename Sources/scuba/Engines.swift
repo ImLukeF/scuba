@@ -8,7 +8,7 @@ protocol Engine: AnyObject {
   var stateful: Bool { get }
   var stepTimeout: TimeInterval { get }
   /// Answers with the full text. `onText` gets each piece as it arrives, so actions can start before the end.
-  func ask(system: String, prompt: String, jpeg: Data, session: String, onText: ((String) -> Void)?) async throws -> String
+  func ask(system: String, prompt: String, images: [Data], session: String, onText: ((String) -> Void)?) async throws -> String
   func close(session: String)
   /// Starts the engine's app ahead of time, so the first step is quick.
   func warm(system: String)
@@ -85,7 +85,7 @@ final class GeminiEngine: Engine {
   let stateful = false
   let stepTimeout: TimeInterval = 20
 
-  func ask(system: String, prompt: String, jpeg: Data, session: String, onText: ((String) -> Void)?) async throws -> String {
+  func ask(system: String, prompt: String, images: [Data], session: String, onText: ((String) -> Void)?) async throws -> String {
     guard let key = Config.geminiKey() else {
       throw EngineError(message: "Add a Gemini API key: scuba key gemini (or set GEMINI_API_KEY).")
     }
@@ -97,10 +97,9 @@ final class GeminiEngine: Engine {
     request.timeoutInterval = stepTimeout
     let body: [String: Any] = [
       "systemInstruction": ["parts": [["text": system]]],
-      "contents": [["role": "user", "parts": [
-        ["inline_data": ["mime_type": "image/jpeg", "data": jpeg.base64EncodedString()]],
-        ["text": prompt],
-      ]]],
+      "contents": [["role": "user", "parts":
+        images.map { ["inline_data": ["mime_type": "image/jpeg", "data": $0.base64EncodedString()]] } + [["text": prompt]],
+      ]],
       "generationConfig": ["responseMimeType": "application/json", "temperature": 0.2],
     ]
     request.httpBody = try JSONSerialization.data(withJSONObject: body)
@@ -292,6 +291,8 @@ final class RPC {
 final class Turn {
   /// Each piece of text as it arrives.
   var onText: ((String) -> Void)?
+  /// The reply came in pieces, so the finished text only replaces what was collected.
+  var streamed = false
   private var continuation: CheckedContinuation<String, Error>?
   private var outcome: Result<String, Error>?
   private let lock = NSLock()
@@ -396,7 +397,7 @@ final class ClaudeEngine: Engine, Stoppable {
     if standby == nil || standby!.0.closed || standby!.1 != system { standby = (try? start(system: system)).map { ($0, system) } }
   }
 
-  func ask(system: String, prompt: String, jpeg: Data, session: String, onText: ((String) -> Void)?) async throws -> String {
+  func ask(system: String, prompt: String, images: [Data], session: String, onText: ((String) -> Void)?) async throws -> String {
     lock.lock()
     var entry = sessions[session]
     if entry == nil || entry!.0.closed {
@@ -414,10 +415,9 @@ final class ClaudeEngine: Engine, Stoppable {
     sessions[session] = entry
     turns[ObjectIdentifier(process)] = turn
     lock.unlock()
-    process.send(["type": "user", "message": ["role": "user", "content": [
-      ["type": "image", "source": ["type": "base64", "media_type": "image/jpeg", "data": jpeg.base64EncodedString()]],
-      ["type": "text", "text": prompt],
-    ]]])
+    process.send(["type": "user", "message": ["role": "user", "content": images.map {
+      ["type": "image", "source": ["type": "base64", "media_type": "image/jpeg", "data": $0.base64EncodedString()]]
+    } + [["type": "text", "text": prompt]]]])
     do {
       return try await turn.wait()
     } catch {
@@ -507,11 +507,18 @@ final class CodexEngine: Engine, Stoppable {
     let turn = turns[thread]
     lock.unlock()
     guard let turn else { return }
-    if method == "item/completed", let item = params["item"] as? [String: Any], item["type"] as? String == "agentMessage",
+    if method == "item/agentMessage/delta", let delta = params["delta"] as? String {
+      // Streamed so actions can start while the reply is still coming; the finished message replaces it below.
+      turn.streamed = true
+      turn.append(delta)
+    } else if method == "item/completed", let item = params["item"] as? [String: Any], item["type"] as? String == "agentMessage",
       item["phase"] as? String != "commentary"
     {
-      turn.text = ""
-      turn.append(item["text"] as? String ?? "")
+      if turn.streamed { turn.text = item["text"] as? String ?? "" }
+      else {
+        turn.text = ""
+        turn.append(item["text"] as? String ?? "")
+      }
     } else if method == "turn/completed" {
       let info = params["turn"] as? [String: Any]
       if info?["status"] as? String == "completed" { turn.finish() }
@@ -526,7 +533,7 @@ final class CodexEngine: Engine, Stoppable {
     Task { _ = try? await connect() }
   }
 
-  func ask(system: String, prompt: String, jpeg: Data, session: String, onText: ((String) -> Void)?) async throws -> String {
+  func ask(system: String, prompt: String, images: [Data], session: String, onText: ((String) -> Void)?) async throws -> String {
     let rpc = try await connect()
     lock.lock()
     var thread = threads[session]
@@ -551,10 +558,8 @@ final class CodexEngine: Engine, Stoppable {
     lock.lock()
     turns[thread!] = turn
     lock.unlock()
-    let input: [[String: Any]] = [
-      ["type": "image", "url": "data:image/jpeg;base64," + jpeg.base64EncodedString()],
-      ["type": "text", "text": prompt, "text_elements": []],
-    ]
+    let input: [[String: Any]] = images.map { ["type": "image", "url": "data:image/jpeg;base64," + $0.base64EncodedString()] }
+      + [["type": "text", "text": prompt, "text_elements": []]]
     do {
       _ = try await rpc.call("turn/start", ["threadId": thread!, "input": input, "effort": Config.load().codexEffort, "environments": []])
       return try await turn.wait()
@@ -659,7 +664,7 @@ final class AgyEngine: Engine, Stoppable {
     return id
   }
 
-  func ask(system: String, prompt: String, jpeg: Data, session: String, onText: ((String) -> Void)?) async throws -> String {
+  func ask(system: String, prompt: String, images: [Data], session: String, onText: ((String) -> Void)?) async throws -> String {
     let rpc = try await connect()
     lock.lock()
     var id = sessions[session]
@@ -676,10 +681,9 @@ final class AgyEngine: Engine, Stoppable {
     turns[id!] = turn
     lock.unlock()
     do {
-      let result = try await rpc.call("session/prompt", ["sessionId": id!, "prompt": [
-        ["type": "image", "mimeType": "image/jpeg", "data": jpeg.base64EncodedString()],
-        ["type": "text", "text": prompt],
-      ]])
+      let result = try await rpc.call("session/prompt", ["sessionId": id!, "prompt": images.map {
+        ["type": "image", "mimeType": "image/jpeg", "data": $0.base64EncodedString()]
+      } + [["type": "text", "text": prompt]]])
       if let reason = result["stopReason"] as? String, reason != "end_turn" { turn.finish(error: "Antigravity stopped early (\(reason)).") }
       else { turn.finish() }
       return try await turn.wait()

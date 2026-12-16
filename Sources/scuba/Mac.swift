@@ -1412,6 +1412,10 @@ func guiStep(_ action: [String: Any], showHud: Bool) throws -> [String: Any] {
     return ["done": try clickText(action, hud: wantsHud)]
   case "wait_for":
     return ["done": try waitFor(action)]
+  case "watch":
+    return ["output": try watch(action)]
+  case "wait_for_change":
+    return ["done": try waitForChange(action)]
   case "wait":
     usleep(UInt32(min(max((action["ms"] as? Int) ?? 300, 0), 5_000)) * 1_000)
     return ["done": "waited"]
