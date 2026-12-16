@@ -16,7 +16,7 @@ result="$(mktemp -t scuba-bench)"
 rm -f "$result"
 python3 bench/serve.py "$port" "$result" &
 server=$!
-trap 'kill $server 2>/dev/null; rm -f "$result"' EXIT
+trap 'kill $server 2>/dev/null; wait $server 2>/dev/null; rm -f "$result"' EXIT
 sleep 0.5
 
 open "http://127.0.0.1:$port/?test=$test"
