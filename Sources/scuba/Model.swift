@@ -73,7 +73,6 @@ final class Model: ObservableObject {
     stopVoice()
     changeEngine()
     if session == nil { session = makeSession(engineName) }
-    placedCards = []
     answer = nil
     status = voice ? "Listening" : ""
     phase = voice ? .listening : .typing
@@ -120,7 +119,6 @@ final class Model: ObservableObject {
     guard let active = session else { return nil }
     timer?.invalidate()
     if !listening { region = nil; typedText = "" }
-    placedCards = []
     answer = nil
     status = "Looking"
     phase = .working
@@ -150,11 +148,8 @@ final class Model: ObservableObject {
     let stopped = work?.isCancelled == true
     work = nil
     if stopped { stopVoice() }
-    if stopped || !outcome.ok {
-      pending.removeAll()
-      placedCards = []
-    }
-    let readable = !outcome.ok || (outcome.isAnswer && placedCards.isEmpty)
+    if stopped || !outcome.ok { pending.removeAll() }
+    let readable = !outcome.ok || outcome.isAnswer
     answer = showResult && !stopped && readable && !outcome.result.isEmpty ? outcome.result : nil
     if listening {
       if !pending.isEmpty {
@@ -170,7 +165,7 @@ final class Model: ObservableObject {
       region = nil
       status = stopped ? "Stopped" : (outcome.ok ? "Done" : "Couldn’t finish")
       phase = .done
-      scheduleClose(after: answer == nil && placedCards.isEmpty ? 2 : 30)
+      scheduleClose(after: answer == nil ? 2 : 30)
     }
   }
 
@@ -201,7 +196,6 @@ final class Model: ObservableObject {
     timer?.invalidate()
     stopVoice()
     endSession()
-    placedCards = []
     answer = nil
     status = ""
     region = nil
@@ -213,7 +207,6 @@ final class Model: ObservableObject {
     if let work {
       guard !work.isCancelled else { return }
       stopVoice()
-      placedCards = []
       status = "Stopping"
       work.cancel()
       tripTakeover(reason: "escape")

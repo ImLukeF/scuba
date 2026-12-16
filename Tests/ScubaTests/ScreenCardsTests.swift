@@ -8,29 +8,35 @@ struct ScreenCardsTests {
      "display": ["bounds": rectJSON(CGRect(x: -1920, y: -1080, width: 1920, height: 1080))]]
   }
 
-  @Test func decisionCanPlaceCardsWithoutClicking() throws {
-    let decision = try parseDecision(#"{"done":true,"cards":[{"text":"First","x":640,"y":360},{"text":"Second","x":320,"y":180}]}"#)
+  @Test func decisionCanPlaceNotesWithoutClicking() throws {
+    let decision = try parseDecision(#"{"done":true,"notes":[{"text":"First","x":640,"y":360},{"text":"Second","x":320,"y":180}]}"#)
     #expect(decision.actions.isEmpty)
-    let cards = ScreenCard.resolve(try #require(decision.cards), screen: shot, region: nil)
+    let cards = ScreenCard.resolve(decision.notes, screen: shot, region: nil)
     #expect(cards == [
       ScreenCard(text: "First", point: CGPoint(x: -960, y: -540)),
       ScreenCard(text: "Second", point: CGPoint(x: -1440, y: -810)),
     ])
     let crop = CGRect(x: 400, y: 120, width: 640, height: 360)
-    let cropped = ScreenCard.resolve(try #require(decision.cards), screen: shot, region: crop)
+    let cropped = ScreenCard.resolve(decision.notes, screen: shot, region: crop)
     #expect(cropped.first?.point == CGPoint(x: 720, y: 300))
   }
 
-  @Test func omittedAndClearedAreDifferent() throws {
-    let unchanged = try parseDecision(#"{"say":"Reading"}"#)
-    let cleared = try parseDecision(#"{"cards":[]}"#)
-    #expect(unchanged.cards == nil)
-    #expect(cleared.cards?.isEmpty == true)
+  @Test func notesStayUntilTheyreRemoved() {
+    let board = NoteBoard()
+    let water = ScreenCard(text: "Water", point: CGPoint(x: 10, y: 10))
+    let gym = ScreenCard(text: "Gym", point: CGPoint(x: 50, y: 50))
+    #expect(board.change(adding: [water], removing: []) == [water])
+    #expect(board.change(adding: [gym], removing: []) == [water, gym])
+    #expect(board.change(adding: [], removing: []) == [water, gym])
+    #expect(board.describe().contains(#"n1 "Water"; n2 "Gym""#))
+    #expect(board.change(adding: [], removing: ["n1"]) == [gym])
+    #expect(board.change(adding: [], removing: ["all"]).isEmpty)
+    #expect(board.describe().isEmpty)
   }
 
   @Test func ignoreInvalidCoordinates() throws {
-    let decision = try parseDecision(#"{"cards":[{"text":"bad","x":-1,"y":7},{"text":"bad","x":27,"y":721},{"text":"  ","x":30,"y":7},{"text":"valid","x":200,"y":50}]}"#)
-    let cards = ScreenCard.resolve(try #require(decision.cards), screen: shot, region: nil)
+    let decision = try parseDecision(#"{"notes":[{"text":"bad","x":-1,"y":7},{"text":"bad","x":27,"y":721},{"text":"  ","x":30,"y":7},{"text":"valid","x":200,"y":50}]}"#)
+    let cards = ScreenCard.resolve(decision.notes, screen: shot, region: nil)
     #expect(cards.map(\.text) == ["valid"])
   }
 

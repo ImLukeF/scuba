@@ -55,6 +55,35 @@ struct ScreenCard: Equatable {
   }
 }
 
+/// The notes Scuba has put on screen. They stay until you ask for them to go, whatever else Scuba does.
+final class NoteBoard {
+  static let shared = NoteBoard()
+  private let lock = NSLock()
+  private var notes: [(id: String, card: ScreenCard)] = []
+  private var next = 1
+
+  /// Adds and removes notes (ids, or "all") and returns every note left on screen.
+  func change(adding cards: [ScreenCard], removing ids: [String]) -> [ScreenCard] {
+    lock.withLock {
+      if ids.contains(where: { $0.lowercased() == "all" }) { notes.removeAll() }
+      else { notes.removeAll { ids.contains($0.id) } }
+      for card in cards {
+        notes.append(("n\(next)", card))
+        next += 1
+      }
+      return notes.map(\.card)
+    }
+  }
+
+  /// The notes, for the engine, so it can remove the ones you name.
+  func describe() -> String {
+    lock.withLock {
+      notes.isEmpty ? "" : "\nNotes you've put on screen (hidden from the screenshot): "
+        + notes.map { "\($0.id) \"\($0.card.text)\"" }.joined(separator: "; ")
+    }
+  }
+}
+
 /// These windows never activate, receive clicks, or become part of the next model input.
 @MainActor
 final class ScreenCardPanel: NSPanel {
