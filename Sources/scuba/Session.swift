@@ -110,8 +110,8 @@ final class MacSession: TaskSession, @unchecked Sendable {
 
 /// True when two transcripts say the same words, give or take punctuation and case.
 func sameWords(_ one: String, _ other: String) -> Bool {
-  func plain(_ text: String) -> String { text.lowercased().filter { $0.isLetter || $0.isNumber } }
-  return plain(one) == plain(other)
+  func words(_ text: String) -> String { text.lowercased().filter { $0.isLetter || $0.isNumber } }
+  return words(one) == words(other)
 }
 
 /// The first step of a request worked out while you're still saying it: the screen read and the engine asked, with

@@ -308,7 +308,8 @@ struct Ref {
   let element: AXUIElement
   let frame: CGRect
   let role: String
-  let inWeb: Bool
+  /// What it says, for telling you and the engine about it.
+  let name: String
 }
 
 var refs: [Int: Ref] = [:]
@@ -453,7 +454,8 @@ func collect(
         if let placeholder { item["placeholder"] = placeholder }
         if (value(9) as? Bool) == true { item["focused"] = true }
         if inWeb { item["web"] = true }
-        found.append((Ref(element: element, frame: frame, role: role, inWeb: inWeb), item))
+        let name = title ?? description ?? placeholder ?? text
+        found.append((Ref(element: element, frame: frame, role: role, name: name.map { "\"\($0)\"" } ?? "That control"), item))
       }
     }
     if collectText, readableTextRoles.contains(role), let frame, frame.width >= 2, frame.height >= 4,
@@ -1092,9 +1094,7 @@ func readScreen(_ args: [String: Any], region: Region? = nil) throws -> [String:
       if let window { windowFrame = axFrame(window) }
     }
   }
-  let collected = window.map {
-    collect(window: $0, limit: limit, budget: 0.35, collectText: includeText, maxTextLines: maxTextLines)
-  } ?? CollectResult(elements: [], text: [])
+  let collected = collectWithMenus(window, limit: limit, budget: 0.35, text: includeText, maxTextLines: maxTextLines)
   let axMs = ms(since: axStarted)
   captured.wait()
 
@@ -1142,15 +1142,33 @@ func post(_ event: CGEvent?) {
   event?.post(tap: .cghidEventTap)
 }
 
-func moveMouse(_ point: CGPoint) {
-  post(CGEvent(mouseEventSource: source, mouseType: .mouseMoved, mouseCursorPosition: point, mouseButton: .left))
+/// Glides the pointer to a point the way a fast hand does: quick off the mark, easing in. A trip right across the
+/// screen takes about a tenth of a second.
+func glide(to end: CGPoint, as type: CGEventType = .mouseMoved, atLeast shortest: Double = 0) throws {
+  let start = currentMouse()
+  let distance = hypot(end.x - start.x, end.y - start.y)
+  let move = { (point: CGPoint) in
+    post(CGEvent(mouseEventSource: source, mouseType: type, mouseCursorPosition: point, mouseButton: .left))
+  }
+  if distance > 2 {
+    let frame = 0.004
+    let steps = Int(max(shortest, min(0.11, 0.03 + distance / 18_000)) / frame)
+    for step in 1..<max(2, steps) {
+      if isTakeoverTripped() { throw fail("Stopped: You took control.") }
+      let left = 1 - Double(step) / Double(steps)
+      let t = 1 - left * left * left
+      move(CGPoint(x: start.x + (end.x - start.x) * t, y: start.y + (end.y - start.y) * t))
+      usleep(UInt32(frame * 1_000_000))
+    }
+  }
+  move(end)
 }
 
-func click(_ point: CGPoint, button: String, count: Int) {
+func click(_ point: CGPoint, button: String, count: Int) throws {
   let (down, up, which): (CGEventType, CGEventType, CGMouseButton) =
     button == "right" ? (.rightMouseDown, .rightMouseUp, .right) : (.leftMouseDown, .leftMouseUp, .left)
-  moveMouse(point)
-  usleep(12_000)
+  try glide(to: point)
+  usleep(10_000)
   for n in 1...max(1, min(count, 3)) {
     let press = CGEvent(mouseEventSource: source, mouseType: down, mouseCursorPosition: point, mouseButton: which)
     press?.setIntegerValueField(.mouseEventClickState, value: Int64(n))
@@ -1164,28 +1182,18 @@ func click(_ point: CGPoint, button: String, count: Int) {
 }
 
 func drag(from: CGPoint, to: CGPoint) throws {
-  moveMouse(from)
-  usleep(15_000)
+  try glide(to: from)
+  usleep(10_000)
   post(CGEvent(mouseEventSource: source, mouseType: .leftMouseDown, mouseCursorPosition: from, mouseButton: .left))
+  // However it ends, the button comes back up.
+  defer { post(CGEvent(mouseEventSource: source, mouseType: .leftMouseUp, mouseCursorPosition: currentMouse(), mouseButton: .left)) }
   usleep(40_000)
-  let steps = 14
-  var last = from
-  for step in 1...steps {
-    if isTakeoverTripped() {
-      post(CGEvent(mouseEventSource: source, mouseType: .leftMouseUp, mouseCursorPosition: last, mouseButton: .left))
-      throw fail("Stopped: You took control.")
-    }
-    let t = CGFloat(step) / CGFloat(steps)
-    let point = CGPoint(x: from.x + (to.x - from.x) * t, y: from.y + (to.y - from.y) * t)
-    post(CGEvent(mouseEventSource: source, mouseType: .leftMouseDragged, mouseCursorPosition: point, mouseButton: .left))
-    last = point
-    usleep(12_000)
-  }
-  post(CGEvent(mouseEventSource: source, mouseType: .leftMouseUp, mouseCursorPosition: to, mouseButton: .left))
+  try glide(to: to, as: .leftMouseDragged, atLeast: 0.1)
+  usleep(20_000)
 }
 
-func scroll(at point: CGPoint, dy: Int, dx: Int) {
-  moveMouse(point)
+func scroll(at point: CGPoint, dy: Int, dx: Int) throws {
+  try glide(to: point)
   usleep(10_000)
   // Positive dy scrolls down the page, as a person reads.
   post(CGEvent(scrollWheelEvent2Source: source, units: .pixel, wheelCount: 2, wheel1: Int32(-dy), wheel2: Int32(-dx), wheel3: 0))
@@ -1234,61 +1242,41 @@ func pressKey(_ combo: String) throws {
   post(up)
 }
 
-func typeUnicode(_ text: String) {
-  let units = Array(text.utf16)
-  var index = 0
-  while index < units.count {
-    let chunk = Array(units[index..<min(index + 16, units.count)])
-    let down = CGEvent(keyboardEventSource: source, virtualKey: 0, keyDown: true)
-    down?.keyboardSetUnicodeString(stringLength: chunk.count, unicodeString: chunk)
-    post(down)
-    let up = CGEvent(keyboardEventSource: source, virtualKey: 0, keyDown: false)
-    up?.keyboardSetUnicodeString(stringLength: chunk.count, unicodeString: chunk)
-    post(up)
-    usleep(4_000)
-    index += 16
-  }
-}
-
-/// Long text is pasted, and what was on the clipboard is put back after.
-func paste(_ text: String) throws {
-  let saved: [[NSPasteboard.PasteboardType: Data]] = onMain {
-    (NSPasteboard.general.pasteboardItems ?? []).map { item in
-      var copy: [NSPasteboard.PasteboardType: Data] = [:]
-      for type in item.types { if let data = item.data(forType: type) { copy[type] = data } }
-      return copy
-    }
-  }
-  onMain {
-    NSPasteboard.general.clearContents()
-    NSPasteboard.general.setString(text, forType: .string)
-  }
-  try pressKey("cmd+v")
-  usleep(250_000)
-  onMain {
-    NSPasteboard.general.clearContents()
-    let items = saved.map { entry -> NSPasteboardItem in
-      let item = NSPasteboardItem()
-      for (type, data) in entry { item.setData(data, forType: type) }
-      return item
-    }
-    if !items.isEmpty { NSPasteboard.general.writeObjects(items) }
-  }
-}
-
+/// Types a character at a time, as a keyboard does, so fields that read single keys (dates, codes, search) work too.
 func typeText(_ text: String, submit: Bool) throws {
-  if text.count > 300 {
-    try paste(text)
-  } else {
-    let lines = text.components(separatedBy: "\n")
-    for (index, line) in lines.enumerated() {
-      if !line.isEmpty { typeUnicode(line) }
-      if index < lines.count - 1 { try pressKey("shift+return") }
+  awaitFocus()
+  for character in text {
+    if isTakeoverTripped() { throw fail("Stopped: You took control.") }
+    if character == "\n" { try pressKey("shift+return"); continue }
+    let units = Array(String(character).utf16)
+    for down in [true, false] {
+      let event = CGEvent(keyboardEventSource: source, virtualKey: keyCodes[character.lowercased()] ?? 0, keyDown: down)
+      event?.keyboardSetUnicodeString(stringLength: units.count, unicodeString: units)
+      event?.flags = []
+      post(event)
     }
+    usleep(1_500)
   }
   if submit {
     usleep(40_000)
     try pressKey("return")
+  }
+}
+
+/// What had the keyboard before the last click or key press, and how long that may take to move it.
+private var focusMoving: (from: AXUIElement?, until: Date)?
+
+private func expectFocusToMove(within seconds: Double) {
+  focusMoving = (focusedControl(), Date().addingTimeInterval(seconds))
+}
+
+/// Typing straight after a click or shortcut waits a moment for the keyboard to land where that put it.
+private func awaitFocus() {
+  guard let (before, until) = focusMoving else { return }
+  focusMoving = nil
+  waitUntil(seconds: max(0, until.timeIntervalSinceNow)) {
+    guard let now = focusedControl() else { return false }
+    return before.map { !CFEqual($0, now) } ?? true
   }
 }
 
@@ -1307,16 +1295,84 @@ func lookup(_ raw: Any?) throws -> Ref {
   return ref
 }
 
-func clickRef(_ ref: Ref, button: String, count: Int) -> String {
-  let center = CGPoint(x: ref.frame.midX, y: ref.frame.midY)
-  let typing = ref.role == kAXTextFieldRole || ref.role == kAXTextAreaRole || ref.role == kAXComboBoxRole
-  // Web content and right or double clicks take a real click; native controls press through AX first.
-  if !ref.inWeb && button == "left" && count == 1 && !typing {
-    if AXUIElementPerformAction(ref.element, kAXPressAction as CFString) == .success { return "pressed" }
+/// Where a control is now: things move between the look and the click, and may have scrolled out of view.
+func spot(_ ref: Ref) throws -> CGPoint {
+  guard let frame = axFrame(ref.element) else { throw fail("\(ref.name) is no longer there.") }
+  let center = CGPoint(x: frame.midX, y: frame.midY)
+  guard let app = frontmost(), let window = mainWindow(of: app.processIdentifier).flatMap(axFrame), !window.contains(center),
+    AXUIElementPerformAction(ref.element, "AXScrollToVisible" as CFString) == .success else { return center }
+  usleep(80_000)
+  return axFrame(ref.element).map { CGPoint(x: $0.midX, y: $0.midY) } ?? center
+}
+
+/// Clicks a control with the mouse, or presses it directly when another app's window is in the way.
+func clickRef(_ ref: Ref, button: String, count: Int) throws {
+  let target = try spot(ref)
+  var owner: pid_t = 0, above: pid_t = 0
+  var hit: AXUIElement?
+  AXUIElementGetPid(ref.element, &owner)
+  if AXUIElementCopyElementAtPosition(AXUIElementCreateSystemWide(), Float(target.x), Float(target.y), &hit) == .success, let hit {
+    AXUIElementGetPid(hit, &above)
   }
-  if typing { AXUIElementSetAttributeValue(ref.element, kAXFocusedAttribute as CFString, kCFBooleanTrue) }
-  click(center, button: button, count: count)
-  return "clicked"
+  if above != 0, above != owner, button == "left", count == 1 {
+    try glide(to: target)
+    if AXUIElementPerformAction(ref.element, kAXPressAction as CFString) == .success { return }
+  }
+  if ref.role == kAXMenuItemRole, !openMenus().isEmpty {
+    // A menu takes the click only once it has lit up the item under the pointer.
+    try glide(to: target)
+    waitUntil(seconds: 0.4) { (ax(ref.element, kAXSelectedAttribute) as? Bool) == true }
+  }
+  try click(target, button: button, count: count)
+}
+
+/// Replaces what's in a field: clicks into it, selects what's there and types.
+func fill(_ ref: Ref, with text: String) throws {
+  try clickRef(ref, button: "left", count: 1)
+  waitUntil(seconds: 0.3) { (ax(ref.element, kAXFocusedAttribute) as? Bool) == true }
+  if let value = axString(ax(ref.element, kAXValueAttribute)), !value.isEmpty { try pressKey("cmd+a") }
+  if text.isEmpty { try pressKey("delete") }
+  try typeText(text, submit: false)
+}
+
+/// Chooses from a dropdown, in any app or page that lists its options, and makes sure the choice landed.
+func pick(_ option: String, from ref: Ref) throws {
+  let landed = { axString(ax(ref.element, kAXValueAttribute)).map { plain($0).contains(plain(option)) } ?? true }
+  for _ in 1...2 {
+    try choose(option, from: ref)
+    // Until the menu has gone, the next click is lost.
+    if waitUntil(seconds: 0.8, ready: { openMenus().isEmpty && landed() }) { return }
+    if !openMenus().isEmpty { try pressKey("escape") }
+  }
+  if !landed() { throw fail("\(ref.name) didn't change to \"\(option)\".") }
+}
+
+/// Opens a dropdown and clicks the option.
+private func choose(_ option: String, from ref: Ref) throws {
+  try clickRef(ref, button: "left", count: 1)
+  let clicked = Date()
+  var onScreen: Ref?, listed: Ref?
+  waitUntil(seconds: 1.2) {
+    if let menu = openMenus().first {
+      onScreen = menuItem(saying: option, under: menu)
+      return onScreen != nil
+    }
+    // The page can list the options before its menu is drawn. Choosing from the list then leaves the menu open.
+    listed = menuItem(saying: option, under: ref.element)
+    if listed != nil { return Date().timeIntervalSince(clicked) > 0.4 }
+    onScreen = controlNow(saying: option, besides: ref.element)
+    return onScreen != nil
+  }
+  let menu = openMenus().first.flatMap(axFrame)
+  if let choice = onScreen, menu?.contains(CGPoint(x: choice.frame.midX, y: choice.frame.midY)) ?? true {
+    try clickRef(choice, button: "left", count: 1)
+  } else if let choice = onScreen ?? listed {
+    guard AXUIElementPerformAction(choice.element, kAXPressAction as CFString) == .success else { throw fail("\"\(option)\" couldn't be picked.") }
+  } else {
+    let offered = menuItems(under: openMenus().first ?? ref.element).prefix(30).map(\.says).joined(separator: ", ")
+    try pressKey("escape")
+    throw fail("\(ref.name) has no option saying \"\(option)\"." + (offered.isEmpty ? "" : " It has: \(offered)."))
+  }
 }
 
 func point(_ args: [String: Any], _ xKey: String, _ yKey: String) throws -> CGPoint {
@@ -1334,29 +1390,6 @@ func point(_ args: [String: Any], _ xKey: String, _ yKey: String) throws -> CGPo
   return try toScreen(x, y)
 }
 
-func runAppleScript(_ script: String) throws -> String {
-  let process = Process()
-  process.executableURL = URL(fileURLWithPath: "/usr/bin/osascript")
-  process.arguments = ["-e", script]
-  let out = Pipe()
-  let err = Pipe()
-  process.standardOutput = out
-  process.standardError = err
-  try process.run()
-  let deadline = Date().addingTimeInterval(20)
-  while process.isRunning && Date() < deadline { usleep(20_000) }
-  if process.isRunning {
-    process.terminate()
-    throw fail("The AppleScript took longer than 20 seconds.")
-  }
-  let text = String(data: out.fileHandleForReading.readDataToEndOfFile(), encoding: .utf8) ?? ""
-  if process.terminationStatus != 0 {
-    let problem = String(data: err.fileHandleForReading.readDataToEndOfFile(), encoding: .utf8) ?? ""
-    throw fail(problem.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "The AppleScript failed." : problem.trimmingCharacters(in: .whitespacesAndNewlines))
-  }
-  return String(text.trimmingCharacters(in: .whitespacesAndNewlines).prefix(4000))
-}
-
 func guiStep(_ action: [String: Any], showHud: Bool) throws -> [String: Any] {
   let type = action["type"] as? String ?? ""
   let button = (action["button"] as? String) ?? "left"
@@ -1371,33 +1404,41 @@ func guiStep(_ action: [String: Any], showHud: Bool) throws -> [String: Any] {
       let bounds = displayBoundsFor(center)
       DispatchQueue.main.async { _ = hudHighlightOnMain(target: .rect(ref.frame), on: bounds, label: label, durationMs: 900) }
     }
-    return ["done": clickRef(ref, button: button, count: count)]
+    expectFocusToMove(within: 0.06)
+    try clickRef(ref, button: button, count: count)
+    return ["done": "clicked"]
   case "click":
     let pt = try point(action, "x", "y")
     if wantsHud {
       let bounds = displayBoundsFor(pt)
       DispatchQueue.main.async { _ = hudHighlightOnMain(target: .point(pt), on: bounds, label: label, durationMs: 900) }
     }
-    click(pt, button: button, count: count)
+    expectFocusToMove(within: 0.06)
+    try click(pt, button: button, count: count)
     return ["done": "clicked"]
   case "type":
     try typeText(action["text"] as? String ?? "", submit: (action["submit"] as? Bool) ?? false)
     return ["done": "typed"]
-  case "set_value":
-    let ref = try lookup(action["ref"])
-    let status = AXUIElementSetAttributeValue(ref.element, kAXValueAttribute as CFString, (action["text"] as? String ?? "") as CFString)
-    if status != .success { throw fail("That field can't be set directly; click it and type instead.") }
-    return ["done": "set"]
+  case "fill":
+    try fill(try lookup(action["ref"]), with: action["text"] as? String ?? "")
+    return ["done": "filled"]
+  case "pick":
+    try pick(action["option"] as? String ?? "", from: try lookup(action["ref"]))
+    return ["done": "picked"]
   case "key":
-    try pressKey(action["combo"] as? String ?? action["key"] as? String ?? "")
+    for combo in (action["combo"] as? String ?? "").split(separator: " ") {
+      expectFocusToMove(within: 0.15)
+      try pressKey(String(combo))
+      usleep(4_000)
+    }
     return ["done": "pressed"]
   case "scroll":
     let at = action["x"] != nil ? try point(action, "x", "y") : currentMouse()
-    scroll(at: at, dy: (action["dy"] as? Int) ?? 0, dx: (action["dx"] as? Int) ?? 0)
+    try scroll(at: at, dy: (action["dy"] as? Int) ?? 0, dx: (action["dx"] as? Int) ?? 0)
     return ["done": "scrolled"]
   case "drag":
-    let from = try point(action, "fromX", "fromY")
-    let to = try point(action, "toX", "toY")
+    let from = action["fromRef"] != nil ? try spot(try lookup(action["fromRef"])) : try point(action, "fromX", "fromY")
+    let to = action["toRef"] != nil ? try spot(try lookup(action["toRef"])) : try point(action, "toX", "toY")
     if wantsHud {
       let bounds = displayBoundsFor(from)
       DispatchQueue.main.async { _ = hudHighlightOnMain(target: .drag(from, to), on: bounds, label: label, durationMs: 1100) }
@@ -1406,8 +1447,6 @@ func guiStep(_ action: [String: Any], showHud: Bool) throws -> [String: Any] {
     return ["done": "dragged"]
   case "open":
     return ["done": try openThing(action["target"] as? String ?? "", with: action["app"] as? String)]
-  case "applescript":
-    return ["output": try runAppleScript(action["script"] as? String ?? "")]
   case "click_text":
     return ["done": try clickText(action, hud: wantsHud)]
   case "wait_for":
@@ -1417,19 +1456,22 @@ func guiStep(_ action: [String: Any], showHud: Bool) throws -> [String: Any] {
   case "wait_for_change":
     return ["done": try waitForChange(action)]
   case "wait":
-    usleep(UInt32(min(max((action["ms"] as? Int) ?? 300, 0), 5_000)) * 1_000)
+    let longest = Double(min(max((action["ms"] as? Int) ?? 1_500, 0), 5_000)) / 1_000
+    if let pulse = Pulse.current { _ = pulse.settle(atMost: longest) } else { usleep(UInt32(longest * 1_000_000)) }
     return ["done": "waited"]
   default:
-    throw fail("Unknown action \(type).")
+    throw fail("That isn't something Scuba can do.")
   }
 }
 
 func currentMouse() -> CGPoint { CGEvent(source: nil)?.location ?? .zero }
 
 private func focusedControl() -> AXUIElement? {
-  let system = AXUIElementCreateSystemWide()
-  AXUIElementSetMessagingTimeout(system, 0.015)
-  guard let value = ax(system, kAXFocusedUIElementAttribute), CFGetTypeID(value) == AXUIElementGetTypeID() else { return nil }
+  // Set on the system-wide element, a time limit would apply to everything Scuba reads, so it's set on the app.
+  guard let front = frontmost() else { return nil }
+  let app = AXUIElementCreateApplication(front.processIdentifier)
+  AXUIElementSetMessagingTimeout(app, 0.05)
+  guard let value = ax(app, kAXFocusedUIElementAttribute), CFGetTypeID(value) == AXUIElementGetTypeID() else { return nil }
   return (value as! AXUIElement)
 }
 
@@ -1446,18 +1488,7 @@ func guiAction(_ args: [String: Any]) throws -> [String: Any] {
       return ["results": results, "failedAt": index, "error": message]
     }
     do {
-      let kind = step["type"] as? String
-      let more = index + 1 < steps.count
-      let expectsFocusChange = more && (kind == "click" || kind == "click_ref" || kind == "key")
-      let before = expectsFocusChange ? focusedControl() : nil
-      let result = try guiStep(step, showHud: showHud)
-      if expectsFocusChange {
-        waitUntil(seconds: 0.045) {
-          guard let current = focusedControl() else { return false }
-          return before.map { !CFEqual($0, current) } ?? false
-        }
-      }
-      results.append(result)
+      results.append(try guiStep(step, showHud: showHud))
     } catch {
       let message = (error as? Failure)?.message ?? error.localizedDescription
       if steps.count == 1 { throw error }

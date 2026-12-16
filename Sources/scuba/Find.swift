@@ -3,22 +3,91 @@ import AppKit
 // Actions that find what they need on screen when they run, not on the screenshot the engine saw. With them, one
 // reply can carry on past a page load, an app opening or a dialog, without stopping to look again.
 
-/// The controls and visible text of the front app's focused window, read now.
+/// Menus open on screen: right-click menus, dropdowns and the menu bar's. Each is a small window of its own.
+func openMenus() -> [AXUIElement] {
+  let windows = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]] ?? []
+  return windows.compactMap { window in
+    // A menu that's fading away has already closed.
+    guard window[kCGWindowLayer as String] as? Int == Int(CGWindowLevelForKey(.popUpMenuWindow)),
+      (window[kCGWindowAlpha as String] as? Double ?? 0) > 0.99,
+      let bounds = (window[kCGWindowBounds as String] as? NSDictionary).flatMap({ CGRect(dictionaryRepresentation: $0) }) else { return nil }
+    var element: AXUIElement?
+    AXUIElementCopyElementAtPosition(AXUIElementCreateSystemWide(), Float(bounds.midX), Float(bounds.midY), &element)
+    for _ in 0..<5 {
+      guard let here = element else { return nil }
+      if axString(ax(here, kAXRoleAttribute)) == kAXMenuRole { return here }
+      element = ax(here, kAXParentAttribute).map { $0 as! AXUIElement }
+    }
+    return nil
+  }
+}
+
+/// What can be clicked or read in a window, with any open menu's items first.
+func collectWithMenus(_ window: AXUIElement?, limit: Int, budget: Double, text: Bool, maxTextLines: Int = 180) -> CollectResult {
+  let menus = openMenus().flatMap { collect(window: $0, limit: limit, budget: 0.1).elements }
+  let found = window.map { collect(window: $0, limit: limit, budget: budget, collectText: text, maxTextLines: maxTextLines) }
+  return CollectResult(elements: Array((menus + (found?.elements ?? [])).prefix(limit)), text: found?.text ?? [])
+}
+
+/// The controls and visible text of the front app's focused window and open menus, read now.
 private func frontWindowNow() -> CollectResult? {
   guard let app = frontmost() else { return nil }
   _ = wakeAccessibility(app)
-  guard let window = mainWindow(of: app.processIdentifier) else { return nil }
-  return collect(window: window, limit: 400, budget: 0.2, collectText: true)
+  return collectWithMenus(mainWindow(of: app.processIdentifier), limit: 400, budget: 0.2, text: true)
 }
 
-/// The control whose label, value or placeholder is `text`: an exact match first, else the first that contains it.
-private func control(saying text: String, in found: CollectResult) -> Ref? {
-  let wanted = text.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+/// A title in the front app's menu bar, like File.
+private func menuBarItem(saying text: String) -> Ref? {
+  guard let app = frontmost(), let bar = ax(AXUIElementCreateApplication(app.processIdentifier), kAXMenuBarAttribute) else { return nil }
+  let titles = (ax(bar as! AXUIElement, kAXChildrenAttribute) as? [AXUIElement]) ?? []
+  guard let found = titles.first(where: { axString(ax($0, kAXTitleAttribute)).map(plain) == plain(text) }) else { return nil }
+  return Ref(element: found, frame: axFrame(found) ?? .zero, role: kAXMenuBarItemRole, name: "\"\(text)\"")
+}
+
+/// Words as they're compared: without case or spaces, so "7:00 pm" finds "7:00pm", and with "…" the same as "...".
+func plain(_ text: String) -> String {
+  text.precomposedStringWithCompatibilityMapping.lowercased().filter { !$0.isWhitespace }
+}
+
+/// The best match for `text`: one that says exactly that first, else the first that contains it.
+private func best<T>(_ text: String, in items: [T], exactly: Bool = false, says: (T) -> [String]) -> T? {
+  let wanted = plain(text)
   guard !wanted.isEmpty else { return nil }
-  let said = found.elements.map { ref, item in
-    (ref, ["label", "value", "placeholder"].compactMap { (item[$0] as? String)?.lowercased() })
+  let read = items.map { ($0, says($0).map(plain)) }
+  if let same = read.first(where: { $0.1.contains(wanted) }) { return same.0 }
+  return exactly ? nil : read.first { $0.1.contains { $0.contains(wanted) } }?.0
+}
+
+/// The control whose label, value or placeholder says `text`.
+private func control(saying text: String, in found: CollectResult, exactly: Bool = false) -> Ref? {
+  best(text, in: found.elements, exactly: exactly) { _, item in ["label", "value", "placeholder"].compactMap { item[$0] as? String } }?.0
+}
+
+/// The same, on screen now, leaving out the control it belongs to.
+func controlNow(saying text: String, besides other: AXUIElement) -> Ref? {
+  guard let now = frontWindowNow() else { return nil }
+  return control(saying: text, in: CollectResult(elements: now.elements.filter { !CFEqual($0.0.element, other) }, text: []), exactly: true)
+}
+
+/// Everything an open menu or list offers, with what each option says.
+func menuItems(under owner: AXUIElement) -> [(says: String, element: AXUIElement)] {
+  var items: [(String, AXUIElement)] = []
+  func walk(_ element: AXUIElement, _ depth: Int) {
+    for child in (ax(element, kAXChildrenAttribute) as? [AXUIElement]) ?? [] where items.count < 500 {
+      let says = [kAXTitleAttribute, kAXValueAttribute, kAXDescriptionAttribute].lazy.compactMap { axString(ax(child, $0)) }.first { !$0.isEmpty }
+      if let says { items.append((says, child)) }
+      if depth < 3 { walk(child, depth + 1) }
+    }
   }
-  return said.first { $0.1.contains(wanted) }?.0 ?? said.first { $0.1.contains { $0.contains(wanted) } }?.0
+  walk(owner, 0)
+  // A closed menu can list only the choice it holds, so it counts once there's a list to choose from.
+  return items.count > 1 ? items : []
+}
+
+func menuItem(saying text: String, under owner: AXUIElement) -> Ref? {
+  best(text, in: menuItems(under: owner)) { [$0.says] }.map {
+    Ref(element: $0.element, frame: axFrame($0.element) ?? .zero, role: kAXMenuItemRole, name: "\"\($0.says)\"")
+  }
 }
 
 private func waitLimit(_ action: [String: Any], default seconds: Double) -> Double {
@@ -30,7 +99,8 @@ func clickText(_ action: [String: Any], hud: Bool) throws -> String {
   let text = action["text"] as? String ?? ""
   var target: Ref?
   waitUntil(seconds: waitLimit(action, default: 3)) {
-    target = frontWindowNow().flatMap { control(saying: text, in: $0) }
+    let now = frontWindowNow()
+    target = now.flatMap { control(saying: text, in: $0, exactly: true) } ?? menuBarItem(saying: text) ?? now.flatMap { control(saying: text, in: $0) }
     return target != nil
   }
   guard let target else { throw fail("Nothing saying \"\(text)\" showed up in the front window.") }
@@ -38,7 +108,8 @@ func clickText(_ action: [String: Any], hud: Bool) throws -> String {
     let bounds = displayBoundsFor(CGPoint(x: target.frame.midX, y: target.frame.midY))
     DispatchQueue.main.async { _ = hudHighlightOnMain(target: .rect(target.frame), on: bounds, label: nil, durationMs: 900) }
   }
-  return clickRef(target, button: (action["button"] as? String) ?? "left", count: (action["count"] as? Int) ?? 1)
+  try clickRef(target, button: (action["button"] as? String) ?? "left", count: (action["count"] as? Int) ?? 1)
+  return "clicked"
 }
 
 /// Waits until an app is in front, or some text shows in the front window.

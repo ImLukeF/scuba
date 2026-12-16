@@ -9,7 +9,9 @@ struct ScreenCardsTests {
   }
 
   @Test func decisionCanPlaceNotesWithoutClicking() throws {
-    let decision = try parseDecision(#"{"done":true,"notes":[{"text":"First","x":640,"y":360},{"text":"Second","x":320,"y":180}]}"#)
+    var decision = ReplyReader()
+    decision.add("note 640 360 First\nnote 320 180 Second\ndone")
+    decision.finish()
     #expect(decision.actions.isEmpty)
     let cards = ScreenCard.resolve(decision.notes, screen: shot, region: nil)
     #expect(cards == [
@@ -57,7 +59,9 @@ struct ScreenCardsTests {
   }
 
   @Test func ignoreInvalidCoordinates() throws {
-    let decision = try parseDecision(#"{"notes":[{"text":"bad","x":-1,"y":7},{"text":"bad","x":27,"y":721},{"text":"  ","x":30,"y":7},{"text":"valid","x":200,"y":50}]}"#)
+    var decision = ReplyReader()
+    decision.add("note -1 7 bad\nnote 27 721 bad\nnote 30 7\nnote 200 50 valid\ndone")
+    decision.finish()
     let cards = ScreenCard.resolve(decision.notes, screen: shot, region: nil)
     #expect(cards.map(\.text) == ["valid"])
   }

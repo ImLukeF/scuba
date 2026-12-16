@@ -54,6 +54,8 @@ enum CLI {
         if let error = reply["error"] as? String { print("Failed at action \((reply["failedAt"] as? Int ?? 0) + 1): \(error)") }
         else { print("Done.") }
       }
+    case "fresh":
+      return send(["cmd": "fresh"]) { _ in }
     case "do", "ask":
       let words = rest.prefix { !$0.hasPrefix("--") }.joined(separator: " ")
       guard !words.isEmpty else { return problem("scuba do \"<request>\"") }

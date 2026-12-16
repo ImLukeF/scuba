@@ -583,7 +583,7 @@ def race(job, request, by, engine):
         ok, detail = job.check("") if all(running(app) for app in job.apps) else (False, "app not open")
         if scuba and scuba.poll() is not None and ended is None:
             ended = looked
-        if ok or looked - started > RACE_LIMIT or (ended and looked - ended > 5):
+        if ok or looked - started > RACE_LIMIT or (ended and looked - ended > 15):
             break
         time.sleep(0.1)
     if scuba:
@@ -599,6 +599,9 @@ def race(job, request, by, engine):
 
 
 def one(job, engine, by=None):
+    """Runs one job. Scuba starts each with a new conversation, so it can't lean on the last."""
+    if by in (None, "scuba"):
+        subprocess.run(["scuba", "fresh"])
     open_before = {app: running(app) for app in job.apps}
     if job.setup:
         job.setup()

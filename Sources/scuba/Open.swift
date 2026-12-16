@@ -8,7 +8,8 @@ func openThing(_ target: String, with app: String? = nil) throws -> String {
   guard !target.isEmpty else { throw fail("Say what to open.") }
   let expanded = target.hasPrefix("~") ? (target as NSString).expandingTildeInPath : target
   let isPath = expanded.hasPrefix("/")
-  let isAddress = target.contains("://") || target.hasPrefix("mailto:")
+  // Addresses start with a scheme: https://…, mailto:…, or a Settings page's x-apple.systempreferences:…
+  let isAddress = !target.contains(" ") && URL(string: target)?.scheme != nil
   var arguments: [String] = []
   if let app, !app.isEmpty { arguments += app.contains(".") && !app.contains(" ") ? ["-b", app] : ["-a", app] }
   if isPath || isAddress { arguments.append(expanded) }

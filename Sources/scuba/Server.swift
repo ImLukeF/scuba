@@ -67,6 +67,9 @@ final class Server {
     switch request["cmd"] as? String {
     case "ping":
       reply(["ok": true])
+    case "fresh":
+      guard onMain({ MainActor.assumeIsolated { model.startFresh() } }) else { throw fail("Scuba is busy.") }
+      reply(["ok": true])
     case "screen":
       let screen = try readScreenNow(app: request["app"] as? String, region: region(request["region"]), exclude: overlayWindowIDs())
       var out: [String: Any] = ["ok": true, "text": describeScreen(screen, region: region(request["region"]))]
@@ -84,7 +87,7 @@ final class Server {
       guard !actions.isEmpty else { throw fail("No actions.") }
       _ = startTakeover()
       defer { _ = stopTakeover(); hudClear() }
-      var result = try guiAction(["actions": actions.map(toHelper), "hud": true])
+      var result = try guiAction(["actions": actions, "hud": true])
       result["ok"] = result["failedAt"] == nil
       reply(result)
     case "do":

@@ -99,6 +99,14 @@ final class Model: ObservableObject {
     if session == nil { session = makeSession(engineName) }
   }
 
+  /// Forgets earlier requests and starts a new conversation. False while a request is running.
+  func startFresh() -> Bool {
+    guard work == nil else { return false }
+    endSession()
+    session = makeSession(engineName)
+    return true
+  }
+
   func changeEngine() {
     let selected = Config.load().engineName
     guard selected != engineName else { return }
@@ -236,9 +244,8 @@ final class Model: ObservableObject {
     freshTimer?.invalidate()
     freshTimer = Timer.scheduledTimer(withTimeInterval: freshSeconds, repeats: false) { [weak self] fired in
       MainActor.assumeIsolated {
-        guard let self, self.freshTimer === fired, self.work == nil, self.phase == .idle || self.phase == .done else { return }
-        self.endSession()
-        self.session = self.makeSession(self.engineName)
+        guard let self, self.freshTimer === fired, self.phase == .idle || self.phase == .done else { return }
+        _ = self.startFresh()
       }
     }
   }

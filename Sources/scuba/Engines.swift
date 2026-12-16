@@ -100,7 +100,7 @@ final class GeminiEngine: Engine {
       "contents": [["role": "user", "parts":
         images.map { ["inline_data": ["mime_type": "image/jpeg", "data": $0.base64EncodedString()]] } + [["text": prompt]],
       ]],
-      "generationConfig": ["responseMimeType": "application/json", "temperature": 0.2],
+      "generationConfig": ["temperature": 0.2],
     ]
     request.httpBody = try JSONSerialization.data(withJSONObject: body)
     let (bytes, response) = try await URLSession.shared.bytes(for: request)

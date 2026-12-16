@@ -1,4 +1,4 @@
-// Seeing the screen change, frame by frame. `watch` records what changed for a while and shows it in the engine's next
+// Seeing the screen change, frame by frame. `Pulse` tells a task the moment the screen reacts and goes still. `watch` records what changed for a while and shows it in the engine's next
 // look; `wait_for_change` returns the moment part of the screen changes. Both stream the screen at up to 120 frames a
 // second.
 import AppKit
@@ -33,13 +33,33 @@ func changed(_ a: Frame, _ b: Frame, step: Int = 2) -> Bool {
   return count >= 4
 }
 
+/// The patches of the picture, `patch` pixels square, that look different between two frames.
+func changedPatches(_ a: Frame, _ b: Frame, patch: Int = 20) -> Set<Int> {
+  guard a.width == b.width, a.height == b.height else { return [] }
+  let columns = (a.width + patch - 1) / patch
+  var counts = [Int](repeating: 0, count: columns * ((a.height + patch - 1) / patch))
+  a.pixels.withUnsafeBufferPointer { first in
+    b.pixels.withUnsafeBufferPointer { second in
+      for y in 0..<a.height {
+        let row = y * a.width * 4, patches = y / patch * columns
+        for x in 0..<a.width {
+          let i = row + x * 4
+          if abs(Int(first[i + 1]) - Int(second[i + 1])) > 30 || abs(Int(first[i]) - Int(second[i])) > 40
+            || abs(Int(first[i + 2]) - Int(second[i + 2])) > 40 { counts[patches + x / patch] += 1 }
+        }
+      }
+    }
+  }
+  return Set(counts.indices.filter { counts[$0] >= 2 })
+}
+
 /// Streams part of the screen, handing each new frame to `handle` on its own queue.
 final class ScreenWatcher: NSObject, SCStreamOutput, @unchecked Sendable {
   private let stream: SCStream
   private let queue = DispatchQueue(label: "scuba.watch", qos: .userInteractive)
   private let handle: (Frame) -> Void
 
-  init(area wanted: CGRect, maxSide: Int, handle: @escaping (Frame) -> Void) throws {
+  init(area wanted: CGRect, maxSide: Int, rate: CMTimeScale = 120, handle: @escaping (Frame) -> Void) throws {
     guard let target = display(containing: CGPoint(x: wanted.midX, y: wanted.midY), in: displays()) else {
       throw fail("That part of the screen isn't on a display.")
     }
@@ -56,7 +76,7 @@ final class ScreenWatcher: NSObject, SCStreamOutput, @unchecked Sendable {
     configuration.sourceRect = clipped.offsetBy(dx: -target.bounds.minX, dy: -target.bounds.minY)
     configuration.width = max(1, Int((clipped.width * scale).rounded()))
     configuration.height = max(1, Int((clipped.height * scale).rounded()))
-    configuration.minimumFrameInterval = CMTime(value: 1, timescale: 120)
+    configuration.minimumFrameInterval = CMTime(value: 1, timescale: rate)
     configuration.queueDepth = 6
     configuration.showsCursor = false
     configuration.pixelFormat = kCVPixelFormatType_32BGRA
@@ -177,6 +197,85 @@ func waitForChange(_ action: [String: Any]) throws -> String {
     return "Nothing changed there in \(String(format: "%.1f", limit))s."
   }
   return "Changed after \(Int((at - start) * 1000))ms."
+}
+
+/// Follows one display through a task, so the next look comes as soon as the screen has reacted and gone still, and a
+/// click that did nothing is noticed. Whatever was already moving before Scuba acted (a spinner, a video) is ignored.
+final class Pulse: @unchecked Sendable {
+  /// The running task's.
+  static var current: Pulse? { stateLock.withLock { running } }
+  private static var running: Pulse?
+  private let lock = NSLock()
+  private var watcher: ScreenWatcher?
+  private var ended = false
+  private var previous: Frame?
+  private var changed: TimeInterval = 0
+  /// When Scuba last did something, or nil while it's only looking.
+  private var acted: TimeInterval?
+  /// How often each patch changed by itself since the last look.
+  private var restless: [Int: Int] = [:]
+
+  init(_ area: CGRect) {
+    stateLock.withLock { Self.running = self }
+    DispatchQueue.global(qos: .userInteractive).async { [self] in
+      let made = try? ScreenWatcher(area: area, maxSide: 640, rate: 60) { [weak self] in self?.see($0) }
+      let late = lock.withLock {
+        if !ended { watcher = made }
+        return ended
+      }
+      if late { made?.stop() }
+    }
+  }
+
+  private func see(_ frame: Frame) {
+    let before: Frame? = lock.withLock {
+      defer { previous = frame }
+      return previous
+    }
+    guard let before else { return }
+    let patches = changedPatches(before, frame)
+    guard !patches.isEmpty else { return }
+    lock.withLock {
+      if acted == nil { for patch in patches { restless[patch, default: 0] += 1 } }
+      else if patches.contains(where: { restless[$0, default: 0] < 3 }) { changed = frame.at }
+    }
+  }
+
+  /// Scuba is looking, so what moves from here moves by itself.
+  func rest() { lock.withLock { acted = nil; restless = [:] } }
+
+  func end() {
+    stateLock.withLock { if Self.running === self { Self.running = nil } }
+    let running: ScreenWatcher? = lock.withLock {
+      ended = true
+      defer { watcher = nil }
+      return watcher
+    }
+    if let running { DispatchQueue.global().async { running.stop() } }
+  }
+
+  /// Something is about to be done, and the screen should react.
+  func act() { lock.withLock { acted = CACurrentMediaTime() } }
+
+  /// Waits for the screen to react to the last thing done, then for it to hold still. False when it never reacted.
+  func settle(atMost longest: Double = 1) -> Bool {
+    guard lock.withLock({ watcher != nil }) else {
+      usleep(UInt32(min(longest, 0.15) * 1_000_000))
+      return true
+    }
+    let from = CACurrentMediaTime()
+    while !isTakeoverTripped() {
+      let now = CACurrentMediaTime()
+      let (changed, start) = lock.withLock { (changed, acted ?? 0) }
+      if changed < start {
+        if now - max(from, start) > min(longest, 0.6) { return false }
+      } else if now - changed > 0.08 || now - from > longest {
+        return true
+      }
+      usleep(8_000)
+    }
+    return true
+  }
 }
 
 /// The frames the last `watch` saw, waiting for the engine's next look.

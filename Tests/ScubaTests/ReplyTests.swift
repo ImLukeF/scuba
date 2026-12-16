@@ -4,42 +4,69 @@ import Testing
 
 struct ReplyTests {
   /// Feeds a reply a few characters at a time, the way engines stream it.
-  private func stream(_ reply: String, every size: Int = 3) -> [(String?, Int)] {
+  private func read(_ reply: String, every size: Int = 3, _ seen: (ReplyReader) -> Void = { _ in }) -> ReplyReader {
     var reader = ReplyReader()
-    var seen: [(String?, Int)] = []
-    var index = reply.startIndex
-    while index < reply.endIndex {
-      let end = reply.index(index, offsetBy: size, limitedBy: reply.endIndex) ?? reply.endIndex
-      reader.add(String(reply[index..<end]))
-      seen.append((reader.say, reader.actions.count))
-      index = end
+    var rest = reply[...]
+    while !rest.isEmpty {
+      reader.add(String(rest.prefix(size)))
+      rest = rest.dropFirst(size)
+      seen(reader)
     }
-    return seen
+    reader.finish()
+    return reader
   }
 
-  @Test func actionsArriveOneAtATimeBeforeTheReplyEnds() {
-    let reply = #"{"say":"Opening \"Apps\"","actions":[{"type":"open","target":"/Applications"},{"type":"key","combo":"cmd+2"}],"done":true,"result":"Opened"}"#
-    let seen = stream(reply)
-    let firstSay = seen.firstIndex { $0.0 != nil }!
-    let firstAction = seen.firstIndex { $0.1 == 1 }!
-    let secondAction = seen.firstIndex { $0.1 == 2 }!
-    #expect(seen[firstSay].0 == #"Opening "Apps""#)
-    #expect(firstSay < firstAction && firstAction < secondAction && secondAction < seen.count - 1)
+  @Test func eachCommandIsReadyAsItsLineEnds() {
+    var counts: [Int] = []
+    let reader = read("open /Applications\nkey cmd+2\ndone") { counts.append($0.actions.count) }
+    #expect(counts.contains(1) && counts.contains(2))
+    #expect(counts.firstIndex(of: 2)! < counts.count - 1)
+    #expect(reader.actions[0]["target"] as? String == "/Applications")
+    #expect(reader.actions[1]["combo"] as? String == "cmd+2")
+    #expect(reader.ending == .done)
   }
 
-  @Test func bracesInsideTextAndNestedValuesDontConfuseIt() {
-    var reader = ReplyReader()
-    reader.add(#"{"say":"a } ] { [","actions":[{"type":"type","text":"if (x) { y[0] }"},{"type":"type","text":"say \"}\""}],"cards":[{"text":"x","x":1,"y":2}]}"#)
-    #expect(reader.say == "a } ] { [")
-    #expect(reader.actions.count == 2)
-    #expect(reader.actions[0]["text"] as? String == "if (x) { y[0] }")
-    #expect(reader.actions[1]["text"] as? String == #"say "}""#)
+  @Test(arguments: [1, 3, 500]) func typingStartsBeforeItsLineEndsAndLosesNothing(size: Int) {
+    let reader = read("type  if (x) {  y[0] }\\nIt's \"done\" 🎉\nenter a b\nlook", every: size)
+    let typed = { (command: Int) in
+      reader.actions.filter { $0["command"] as? Int == command }.compactMap { $0["text"] as? String }.joined()
+    }
+    #expect(typed(0) == " if (x) {  y[0] }\nIt's \"done\" 🎉")
+    #expect(typed(1) == "a b")
+    #expect(reader.actions.last?["submit"] as? Bool == true)
+    #expect(reader.actions.filter { $0["submit"] as? Bool == true }.count == 1)
+    #expect(size == 500 || reader.actions.count > 4)
   }
 
-  @Test func onlyTheActionsListCounts() {
-    var reader = ReplyReader()
-    reader.add(#"{"say":"","cards":[{"text":"x","x":1,"y":2}],"actions":[]}"#)
-    #expect(reader.actions.isEmpty)
+  @Test func targetsAreRefsSpotsOrWords() {
+    let actions = read("click e12\nclick 640, 400\ndouble click \"New Folder\"\nright e3\ndrag e4 100 200\npick e50 7:00pm\nfill e5 a b\nlook").actions
+    #expect(actions[0]["ref"] as? String == "e12")
+    #expect(actions[1]["x"] as? Double == 640 && actions[1]["y"] as? Double == 400)
+    #expect(actions[2]["text"] as? String == "New Folder" && actions[2]["count"] as? Int == 2)
+    #expect(actions[3]["button"] as? String == "right")
+    #expect(actions[4]["fromRef"] as? String == "e4" && actions[4]["toX"] as? Double == 100 && actions[4]["toY"] as? Double == 200)
+    #expect(actions[5]["option"] as? String == "7:00pm")
+    #expect(actions[6]["text"] as? String == "a b")
+  }
+
+  @Test func waitsSayWhatTheyWaitFor() {
+    let actions = read("wait\nwait \"Inbox\"\nwait app Notes\nwait change\nwait change 1 2 3 4 9\nwatch 5 1 2 3 4\nlook").actions
+    #expect(actions.map { $0["type"] as? String } == ["wait", "wait_for", "wait_for", "wait_for_change", "wait_for_change", "watch"])
+    #expect(actions[2]["app"] as? String == "Notes")
+    #expect(actions[3]["x"] == nil)
+    #expect(actions[4]["h"] as? Double == 4 && actions[4]["seconds"] as? Double == 9)
+    #expect(actions[5]["x"] as? Double == 1 && actions[5]["seconds"] as? Double == 5)
+  }
+
+  @Test func anAnswerRunsToTheEndAndNothingAfterAnEndingRuns() {
+    #expect(read("answer Two things:\n- tea\n- click e1").ending == .answer("Two things:\n- tea\n- click e1"))
+    let reader = read("click e1\nlook\nclick e2")
+    #expect(reader.actions.count == 1 && reader.ending == .look)
+  }
+
+  @Test func aLineThatIsNotACommandFailsInsteadOfBeingGuessedAt() {
+    #expect(read("I'll click it").actions[0]["type"] as? String == "unknown")
+    #expect(read("scroll down").actions[0]["type"] as? String == "unknown")
   }
 
   @Test func measuredSilenceIsBoundedAndRechecked() {
