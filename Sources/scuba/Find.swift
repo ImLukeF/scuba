@@ -85,10 +85,22 @@ private func control(saying text: String, in found: CollectResult, exactly: Bool
   best(text, in: found.elements, exactly: exactly) { _, item in ["label", "value", "placeholder"].compactMap { item[$0] as? String } }?.0
 }
 
-/// The same, on screen now, leaving out the control it belongs to.
-func controlNow(saying text: String, besides other: AXUIElement) -> Ref? {
+/// The same, on screen now, leaving out the dropdown it belongs to and what's inside that: a page lists a closed
+/// dropdown's options squashed into its box, where clicking one only closes the menu again.
+func controlNow(saying text: String, besides dropdown: AXUIElement) -> Ref? {
   guard let now = frontWindowNow() else { return nil }
-  return control(saying: text, in: CollectResult(elements: now.elements.filter { !CFEqual($0.0.element, other) }, text: []), exactly: true)
+  let found = control(saying: text, in: CollectResult(elements: now.elements.filter { !CFEqual($0.0.element, dropdown) }, text: []), exactly: true)
+  return found.flatMap { isInside($0.element, dropdown) ? nil : $0 }
+}
+
+private func isInside(_ element: AXUIElement, _ owner: AXUIElement) -> Bool {
+  var here = element
+  for _ in 0..<4 {
+    guard let parent = ax(here, kAXParentAttribute), CFGetTypeID(parent) == AXUIElementGetTypeID() else { return false }
+    here = parent as! AXUIElement
+    if CFEqual(here, owner) { return true }
+  }
+  return false
 }
 
 /// Everything an open menu or list offers, with what each option says.

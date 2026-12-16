@@ -1392,7 +1392,8 @@ private func expectFocusToMove(within seconds: Double) {
   focusMoving = (focusedControl(), Date().addingTimeInterval(seconds))
 }
 
-/// Typing straight after a click or shortcut waits a moment for the keyboard to land where that put it.
+/// Typing straight after a click or shortcut waits a moment for the keyboard to land where that put it. In a list it
+/// waits longer, for the name that's about to open for typing: letters a list gets only move its selection.
 private func awaitFocus() {
   guard let (before, until) = focusMoving else { return }
   focusMoving = nil
@@ -1400,7 +1401,11 @@ private func awaitFocus() {
     guard let now = focusedControl() else { return false }
     return before.map { !CFEqual($0, now) } ?? true
   }
+  let inList = { focusedControl().flatMap { axString(ax($0, kAXRoleAttribute)) }.map(listRoles.contains) ?? false }
+  if inList() { waitUntil(seconds: 1) { !inList() } }
 }
+
+private let listRoles: Set<String> = [kAXListRole, kAXOutlineRole, kAXTableRole, kAXBrowserRole, kAXRowRole, kAXCellRole]
 
 func refNumber(_ raw: Any?) throws -> Int {
   if let n = raw as? Int { return n }
