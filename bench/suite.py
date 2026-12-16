@@ -989,15 +989,15 @@ HARD = [
     page_job("jigsaw", "Finish the jigsaw that's open in Chrome. Dropping a piece on another swaps them.",
              lambda r: r == {"places": list(range(9))}, 3),
     Job("snowman", f"Open Blender and make a snowman: three balls stacked up, biggest at the bottom, with a cone for a nose. Save it as {MODEL.name} on the Desktop.",
-        snowman_check, 8, setup=model_clean, cleanup=model_clean, apps=("Blender",)),
+        snowman_check, 8, setup=model_clean, cleanup=model_clean, apps=("Blender", "Preview", "QuickTime Player")),
     Job("spin", f"In Blender, make the cube spin one full turn around its vertical axis over 120 frames, and end the animation there. Save it as {MODEL.name} on the Desktop.",
-        spin_check, 6, setup=model_clean, cleanup=model_clean, apps=("Blender",)),
+        spin_check, 6, setup=model_clean, cleanup=model_clean, apps=("Blender", "Preview", "QuickTime Player")),
     Job("render", f"In Blender, make a shiny gold monkey head on its own, then render a picture of it to {RENDER.name} on the Desktop, and save the file as {MODEL.name} there too.",
-        render_check, 10, setup=model_clean, cleanup=model_clean, apps=("Blender",)),
+        render_check, 10, setup=model_clean, cleanup=model_clean, apps=("Blender", "Preview", "QuickTime Player")),
     Job("table", f"In Blender, make a table with four legs and a glass ball sitting on it, light it nicely, render a picture to {RENDER.name} on the Desktop, "
-        f"and save the file as {MODEL.name} there too.", table_check, 12, setup=model_clean, cleanup=model_clean, apps=("Blender",)),
+        f"and save the file as {MODEL.name} there too.", table_check, 12, setup=model_clean, cleanup=model_clean, apps=("Blender", "Preview", "QuickTime Player")),
     Job("orbit", f"In Blender, put a red monkey head on a grey floor and make a 2-second video of the camera going all the way around it. Save it as {ORBIT.name} on the Desktop.",
-        orbit_check, 12, setup=lambda: (model_clean(), remove(ORBIT)), cleanup=lambda: (model_clean(), remove(ORBIT)), apps=("Blender",)),
+        orbit_check, 12, setup=lambda: (model_clean(), remove(ORBIT)), cleanup=lambda: (model_clean(), remove(ORBIT)), apps=("Blender", "Preview", "QuickTime Player")),
 ]
 
 JOBS = [

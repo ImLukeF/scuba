@@ -204,8 +204,8 @@ struct ReplyReader {
       return ["type": "move", "x": spot[0], "y": spot[1]]
     case "key": return ["type": "key", "combo": rest]
     case "open":
-      let parts = rest.components(separatedBy: " | ")
-      return parts.count == 2 ? ["type": "open", "target": unquoted(parts[0]), "app": parts[1]] : ["type": "open", "target": unquoted(rest)]
+      let parts = rest.components(separatedBy: " | ").map { $0.trimmingCharacters(in: CharacterSet(charactersIn: "\"")) }
+      return parts.count == 2 ? ["type": "open", "target": parts[0], "app": parts[1]] : ["type": "open", "target": parts.joined(separator: " | ")]
     case "scroll":
       guard let spot, let last = spot.last else { break }
       return spot.count == 3 ? ["type": "scroll", "x": spot[0], "y": spot[1], "dy": Int(last)] : ["type": "scroll", "dy": Int(last)]

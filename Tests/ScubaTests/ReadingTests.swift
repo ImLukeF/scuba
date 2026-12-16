@@ -17,7 +17,7 @@ private func picture(_ lines: [String], size: CGFloat = 44) -> CIImage {
   return CIImage(cgImage: context.makeImage()!)
 }
 
-@Suite struct CardsTests {
+@Suite struct ReadingTests {
   // Published test numbers, not real cards.
   @Test(arguments: [true, false]) func findsCards(carefully: Bool) {
     for card in [["4242 4242 4242 4242"], ["EXAMPLE BANK", "3782 822463 10005", "12/29"], ["5555555555554444"], ["4000", "0566", "5566", "5556"]] {
@@ -30,5 +30,13 @@ private func picture(_ lines: [String], size: CGFloat = 44) -> CIImage {
   @Test(arguments: [true, false]) func leavesOtherNumbers(carefully: Bool) {
     let page = ["Flour 250 g, bake 180 for 45 min", "Order 1234567890123456", "Call 0400 000 000", "2024 2025 2026", "Total $1,249.50"]
     #expect(cardNumbers(in: picture(page), carefully: carefully).isEmpty)
+  }
+
+  @Test func findsWholeWords() {
+    let line = "Add  Object  Shade Smooth"
+    #expect(place(of: "object", in: line).map { String(line[$0]) } == "Object")
+    #expect(place(of: "Shade Smooth", in: line) != nil)
+    #expect(place(of: "Shad", in: line) == nil)
+    #expect(place(of: "A", in: line) == nil)
   }
 }

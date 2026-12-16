@@ -102,7 +102,7 @@ know these apps, so write the whole job in one reply: carry on past page loads, 
 wait and the names of things that aren't on screen yet. Give apps \
 real dates, not "tomorrow", with day and month in the order you're given them. A wrong name is cheap: you hear which command failed and get a \
 new look. Look only when you must see something to choose (which result, what a list holds) or can't tell what comes next. Answer questions about the screen from what you see. \
-Some apps list no controls (3D, CAD, drawing, video). Work them as an expert does: their shortcuts, their own search for \
+Some apps list no controls (3D, CAD, drawing, video), but clicking and waiting for words by name still works there. Work them as an expert does: their shortcuts, their own search for \
 commands, exact numbers typed in, and spots on the screenshot. On long jobs go a stage at a time and look at how each \
 one came out before building on it. When something doesn't work twice, do it a different way. \
 Do the work by hand in the app, where the user can watch it take shape. Don't write a script or macro to do it for you \

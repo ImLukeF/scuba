@@ -36,6 +36,9 @@ private func frontWindowNow() -> CollectResult? {
   return collectWithMenus(mainWindow(of: app.processIdentifier), limit: 400, budget: 0.2, text: true)
 }
 
+/// Whether an app draws its own controls, as 3D, video and drawing apps do, leaving only the window's own buttons to list.
+private func drawsItself(_ found: CollectResult?) -> Bool { (found?.elements.count ?? 0) < 5 }
+
 /// A title in the front app's menu bar, like File.
 private func menuBarItem(saying text: String) -> Ref? {
   guard let app = frontmost(), let bar = ax(AXUIElementCreateApplication(app.processIdentifier), kAXMenuBarAttribute) else { return nil }
@@ -150,6 +153,7 @@ func nearest(to label: CGRect, in fields: [Ref]) -> Ref? {
 func clickText(_ action: [String: Any], hud: Bool) throws -> String {
   let text = action["text"] as? String ?? ""
   var target: Ref?
+  var drawn: CGRect?
   let started = Date()
   waitUntil(seconds: waitLimit(action, default: 3)) {
     let now = frontWindowNow()
@@ -159,14 +163,19 @@ func clickText(_ action: [String: Any], hud: Bool) throws -> String {
     if target == nil, Date().timeIntervalSince(started) > 0.6 {
       target = now.flatMap { control(saying: text, in: $0) ?? words(saying: text, in: $0) }
     }
-    return target != nil || Pulse.current?.still(for: 1.2) == true
+    if target == nil, drawsItself(now) || Date().timeIntervalSince(started) > 0.6 { drawn = pictured(text) }
+    return target != nil || drawn != nil || Pulse.current?.still(for: 1.2) == true
   }
-  guard let target else { throw fail("Nothing saying \"\(text)\" showed up in the front window.") }
+  guard let frame = target?.frame ?? drawn else { throw fail("Nothing saying \"\(text)\" showed up in the front window.") }
+  let spot = CGPoint(x: frame.midX, y: frame.midY)
   if hud {
-    let bounds = displayBoundsFor(CGPoint(x: target.frame.midX, y: target.frame.midY))
-    DispatchQueue.main.async { _ = hudHighlightOnMain(target: .rect(target.frame), on: bounds, label: nil, durationMs: 900) }
+    let bounds = displayBoundsFor(spot)
+    DispatchQueue.main.async { _ = hudHighlightOnMain(target: .rect(frame), on: bounds, label: nil, durationMs: 900) }
   }
-  try clickRef(target, button: (action["button"] as? String) ?? "left", count: (action["count"] as? Int) ?? 1, flags: heldKeys(action))
+  let button = (action["button"] as? String) ?? "left", count = (action["count"] as? Int) ?? 1
+  if let target { try clickRef(target, button: button, count: count, flags: heldKeys(action)) } else {
+    try click(spot, button: button, count: count, flags: heldKeys(action))
+  }
   return "clicked"
 }
 
@@ -184,9 +193,15 @@ func waitFor(_ action: [String: Any]) throws -> String {
   let text = action["text"] as? String ?? ""
   guard !plain(text).isEmpty else { throw fail("wait_for needs text or app.") }
   var stuck = false
+  var read = Date()
   let ready = waitUntil(seconds: limit) {
     if isTakeoverTripped() { return true }
-    if let now = frontWindowNow(), control(saying: text, in: now) != nil || now.text.contains(where: { mentions($0, text) }) { return true }
+    let now = frontWindowNow()
+    if let now, control(saying: text, in: now) != nil || now.text.contains(where: { mentions($0, text) }) { return true }
+    if Date().timeIntervalSince(read) > (drawsItself(now) ? 0.3 : 0.8) {
+      if pictured(text) != nil { return true }
+      read = Date()
+    }
     // It may say something else when it's done, or have gone wrong, so a still screen is worth another look.
     stuck = Pulse.current?.still(for: 8) == true
     return stuck

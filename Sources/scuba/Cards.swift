@@ -37,12 +37,8 @@ func cardNumbers(among digits: [Digits]) -> [CGRect] {
 
 /// The card numbers in a picture, as parts of its width and height from the bottom left.
 func cardNumbers(in picture: CIImage, carefully: Bool) -> [CGRect] {
-  let request = VNRecognizeTextRequest()
-  request.recognitionLevel = carefully ? .accurate : .fast
-  request.usesLanguageCorrection = false
-  try? VNImageRequestHandler(ciImage: picture).perform([request])
   let size = picture.extent.size
-  let digits = (request.results ?? []).compactMap { $0.topCandidates(1).first }.flatMap { text in
+  let digits = readText(in: picture, carefully: carefully).flatMap { text in
     text.string.matches(of: #/[0-9](?:[ \-]*[0-9])+/#).compactMap { match -> Digits? in
       guard let box = try? text.boundingBox(for: match.range)?.boundingBox else { return nil }
       return Digits(groups: match.output.split { !$0.isNumber }.map(String.init), box: VNImageRectForNormalizedRect(box, Int(size.width), Int(size.height)))
@@ -51,12 +47,6 @@ func cardNumbers(in picture: CIImage, carefully: Bool) -> [CGRect] {
   // Top to bottom, and left to right along a line.
   let inOrder = digits.sorted { abs($0.box.midY - $1.box.midY) < $0.box.height / 2 ? $0.box.minX < $1.box.minX : $0.box.midY > $1.box.midY }
   return cardNumbers(among: inOrder)
-}
-
-/// macOS takes about 30 seconds to get careful reading ready the first time an app uses it, so that happens before the
-/// camera is needed.
-func readyCardReading() {
-  DispatchQueue.global(qos: .utility).async { _ = cardNumbers(in: CIImage(color: .white).cropped(to: CGRect(x: 0, y: 0, width: 64, height: 64)), carefully: true) }
 }
 
 extension CIImage {
