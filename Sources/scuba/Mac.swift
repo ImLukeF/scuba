@@ -1365,6 +1365,7 @@ func paste(_ text: String) throws {
 }
 
 /// Types a character at a time, as a keyboard does, so fields that read single keys (dates, codes, search) work too.
+/// Each key gets a screen refresh of its own (8 ms, one frame at 120 Hz), so what's typed shows up as it goes in.
 func typeText(_ text: String, submit: Bool) throws {
   awaitFocus()
   for character in text {
@@ -1378,7 +1379,7 @@ func typeText(_ text: String, submit: Bool) throws {
       event?.flags = []
       post(event)
     }
-    usleep(1_500)
+    usleep(8_000)
   }
   if !text.isEmpty { takenIn = Date().addingTimeInterval(text.contains(" ") ? 0.4 : 0.15) }
   if submit { try pressKey("return") }
