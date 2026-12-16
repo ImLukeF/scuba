@@ -11,6 +11,10 @@ class Bench(http.server.SimpleHTTPRequestHandler):
     def __init__(self, *args, **kwargs):
         super().__init__(*args, directory=str(ROOT), **kwargs)
 
+    def end_headers(self):
+        self.send_header("cache-control", "no-store")
+        super().end_headers()
+
     def do_POST(self):
         if self.path != "/result":
             self.send_error(404)

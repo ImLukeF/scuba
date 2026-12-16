@@ -29,7 +29,8 @@
   // Where each day is on the screen, so the suite can check what's put over it.
   const tell = () => {
     const box = chart.getBoundingClientRect(), wide = box.width / 900;
-    const days = stops.slice(1).map((km, i) => [screenX + box.left + x(stops[i]) * wide, screenX + box.left + x(km) * wide]);
+    const left = screenX + outerWidth - innerWidth + box.left; // Chrome's tabs can be down the left
+    const days = stops.slice(1).map((km, i) => [left + x(stops[i]) * wide, left + x(km) * wide]);
     const from = screenY + outerHeight - innerHeight + box.top;
     fetch("/result", { method: "POST", body: JSON.stringify({ days, top: from, bottom: from + box.height }) });
   };

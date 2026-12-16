@@ -38,8 +38,10 @@ NAME = "Scuba test"
 
 def osa(script):
     """Runs AppleScript and returns its output, or '' if it failed."""
-    done = subprocess.run(["osascript", "-e", script], capture_output=True, text=True, timeout=60)
-    return done.stdout.strip()
+    try:
+        return subprocess.run(["osascript", "-e", script], capture_output=True, text=True, timeout=60).stdout.strip()
+    except subprocess.TimeoutExpired:
+        return ""
 
 
 def osa_js(script):
@@ -52,14 +54,14 @@ def running(app):
 
 
 def quit_app(app):
-    """Quits an app the suite opened, for good if it stops to ask about unsaved test work."""
-    subprocess.run(["osascript", "-e", "with timeout of 5 seconds", "-e", f'tell application "{app}" to quit saving no', "-e", "end timeout"],
-                   capture_output=True)
-    for _ in range(20):
-        if not running(app):
-            return
-        time.sleep(0.2)
-    subprocess.run(["pkill", "-x", app])
+    """Quits an app the suite opened, for good if it stops to ask about unsaved test work. Asks no permission."""
+    for how in ("terminate", "forceTerminate"):
+        osa_js(f'''ObjC.import("AppKit")
+        for (const app of $.NSWorkspace.sharedWorkspace.runningApplications.js) if (app.localizedName.js === "{app}") app.{how}''')
+        for _ in range(20):
+            if not running(app):
+                return
+            time.sleep(0.2)
 
 
 def remove(*paths):
@@ -600,11 +602,6 @@ def shader_check(_):
         f"builds: {built.returncode == 0}, grid: {grid}, {built.stderr.strip()[:200]!r}"
 
 
-def shader_clean():
-    osa(f'tell application "Xcode" to close (every document whose path is "{SHADER}") saving no')
-    remove(SHADER)
-
-
 NOTES = HOME / "Library" / "Application Support" / "Scuba" / "notes.json"
 
 
@@ -672,7 +669,7 @@ def crit_setup():
       activate
       view calendar at s
     end tell''')
-    time.sleep(2)
+    time.sleep(15)  # until it has synced, the calendar's server puts a moved event back
 
 
 def crit_check(_):
@@ -860,14 +857,6 @@ def bug_check(_):
     return done.returncode == 0, f"tests pass: {done.returncode == 0} {failed}"
 
 
-def bug_clean():
-    osa(f'tell application "Xcode" to close (every document whose path starts with "{APP}") saving no')
-    quiet = osa('tell application "Xcode" to count documents')
-    if quiet == "0":
-        osa('tell application "Xcode" to close every window')
-    remove(APP)
-
-
 GAME = DESKTOP / "scuba-test-game.html"
 PLAY = """<script>addEventListener('load', () => setTimeout(() => {
   const groups = {};
@@ -971,14 +960,14 @@ HARD = [
     Job("film", "Record 3 seconds of the screen and put the video in a reply to Leah's email that's open in Mail. Leave it as a draft; don't send it.",
         reply_check(r"\.(mp4|mov)"), 2, setup=leah_setup, cleanup=leah_clean, apps=("Mail",)),
     Job("shader", "In the shader file that's open in Xcode, make the ball red and blue, and show four of them in a 2 by 2 grid. Save it.",
-        shader_check, 2, setup=shader_setup, cleanup=shader_clean, apps=("Xcode",)),
+        shader_check, 2, setup=shader_setup, cleanup=lambda: remove(SHADER), apps=("Xcode",)),
     page_job("order", "Put the reading list that's open in Chrome in order of price, cheapest at the top.",
              lambda r: r == {"order": ["The Long Run", "Tides", "Bread", "Salt", "Small Hours", "Night Garden"]}, 2),
     Job("inbox", "Which email in the inbox that's open in Chrome do I need to deal with first, and why?",
         lambda a: ("dana" in a.lower() and re.search(r"5 ?pm|deposit", a, re.I) is not None, a[:160]), 3,
         setup=lambda: page_setup("inbox"), cleanup=page_clean),
     Job("bug", "The project that's open in Xcode has failing tests. Fix the code so they pass. Don't change the tests.",
-        bug_check, 3, setup=bug_setup, cleanup=bug_clean, apps=("Xcode",)),
+        bug_check, 3, setup=bug_setup, cleanup=lambda: remove(APP), apps=("Xcode",)),
     Job("deck", "Make a three-slide PowerPoint about drinking more water: a title slide, a slide with three reasons, and a slide with a table of "
         f"glasses a day: Mon 4, Tue 6, Wed 8. Save it as {DECK.name} on the Desktop.",
         deck_check, 4, setup=lambda: remove(DECK), cleanup=lambda: remove(DECK), apps=("Microsoft PowerPoint",)),
@@ -1220,17 +1209,18 @@ def main():
     if args.by != "scuba" and not args.race:
         parser.error("--by only works with --race")
     runs = []
+    RESULTS.mkdir(exist_ok=True)
+    who = args.name if args.command else args.engine or args.by
+    saved = RESULTS / f"{time.strftime('%Y-%m-%d-%H%M')}-{'race-' if args.race else 'hard-' if args.hard else ''}{who}.json"
     for round_ in range(1, args.runs + 1):
         for job in chosen:
             print(f"[{round_}/{args.runs}] {job.key}…", end=" ", flush=True)
             result = one(job, args.engine, args.by if args.race else None, args.command)
             runs.append(result)
+            saved.write_text(json.dumps(runs, indent=2))
             looks = f", {result['looks']} looks (fewest {result['fewest']})" if result["looks"] is not None else ""
             print(f"{'✓' if result['ok'] else '✗'} {result['seconds']}s{looks}  {result['detail']}", flush=True)
 
-    RESULTS.mkdir(exist_ok=True)
-    who = args.name if args.command else args.engine or args.by
-    (RESULTS / f"{time.strftime('%Y-%m-%d-%H%M')}-{'race-' if args.race else 'hard-' if args.hard else ''}{who}.json").write_text(json.dumps(runs, indent=2))
     if args.race:
         race_table()
         return
