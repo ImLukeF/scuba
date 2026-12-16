@@ -1401,8 +1401,10 @@ private func awaitFocus() {
     guard let now = focusedControl() else { return false }
     return before.map { !CFEqual($0, now) } ?? true
   }
-  let inList = { focusedControl().flatMap { axString(ax($0, kAXRoleAttribute)) }.map(listRoles.contains) ?? false }
-  if inList() { waitUntil(seconds: 1) { !inList() } }
+  let inList = { (control: AXUIElement) in axString(ax(control, kAXRoleAttribute)).map(listRoles.contains) ?? false }
+  guard let before, focusedControl().map(inList) ?? inList(before) else { return }
+  // An app too busy making the new item to answer is still on its way there.
+  waitUntil(seconds: 1.5) { focusedControl().map { !inList($0) } ?? false }
 }
 
 private let listRoles: Set<String> = [kAXListRole, kAXOutlineRole, kAXTableRole, kAXBrowserRole, kAXRowRole, kAXCellRole]
