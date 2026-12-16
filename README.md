@@ -54,9 +54,11 @@ scuba act '{"type":"click_ref","ref":"e12"}'          # act on the refs from the
 Two tests of how fast Scuba sees and acts: `scripts/bench.sh reaction` (click a dot the moment it turns green) and
 `scripts/bench.sh perception` (remember numbers flashed faster each round). Each opens the test in your browser, has
 Scuba take it, and prints the score.
-`python3 bench/suite.py` runs 15 real Mac jobs (a reminder, a calendar event, Finder work, a PDF export, a web lookup
-and more), checks each one really happened, times it, counts Scuba's looks against the fewest needed, and tidies up.
-`--runs 3` takes medians, and `--human` times you doing the same jobs to race against.
+`python3 bench/suite.py` runs real Mac jobs (a reminder, Finder work, a PDF export, a web form and more), checks each
+one really happened, times it, counts Scuba's looks against the fewest needed, and tidies up. `--runs 3` takes medians.
+
+`--race` runs ten of them, five that can be scripted and five that need the screen, on a clock that stops when the job
+is really done. `--race --by <name>` puts each request on the clipboard for another app, or you, to do the same jobs.
 
 ## Licence
 

@@ -1,16 +1,19 @@
-"""Scuba's job suite: real Mac jobs, checked by script, timed end to end, and raced against a person.
+"""Scuba's job suite: real Mac jobs, checked by script, timed end to end, and raced against other apps or you.
 
     python3 bench/suite.py                    run every job once with Scuba
     python3 bench/suite.py --runs 3           three runs each, medians reported
     python3 bench/suite.py --only note,zip    just those jobs
     python3 bench/suite.py --engine codex     on another engine
-    python3 bench/suite.py --human            you do each job; Return starts and stops the clock
+    python3 bench/suite.py --race             the race: five jobs scripts can do, five that need the screen
+    python3 bench/suite.py --race --by other     another app (or you) does the race; the request is on the clipboard
+    python3 bench/suite.py --table            the latest race results side by side
     python3 bench/suite.py --list             the jobs
 
 Each job starts from the same state, is checked for real (a file, a reminder, the answer), and is cleaned up after.
 Looks are compared with the fewest a person working from the screen would need. Results go to bench/results/.
 """
 import argparse
+import ctypes
 import json
 import os
 import re
@@ -18,6 +21,7 @@ import shutil
 import statistics
 import subprocess
 import sys
+import tempfile
 import time
 from pathlib import Path
 
@@ -49,7 +53,11 @@ def quit_app(app):
 def remove(*paths):
     for path in paths:
         if path.is_dir():
-            shutil.rmtree(path, ignore_errors=True)
+            for _ in range(5):  # Finder can write .DS_Store back while its window is open
+                shutil.rmtree(path, ignore_errors=True)
+                time.sleep(0.2)
+                if not path.exists():
+                    break
         elif path.exists():
             path.unlink()
 
@@ -149,14 +157,34 @@ def move_check(_):
     return ok, f"Images: {moved}, still loose: {left}, texts: {len(texts)}"
 
 
+textedit = {"windows": "{}"}
+
+
+def textedit_setup():
+    textedit["windows"] = "{" + (osa('tell application "TextEdit" to get id of every window') if running("TextEdit") else "") + "}"
+
+
 def textedit_check(_):
-    words = osa('tell application "TextEdit" to if (count of documents) > 0 then get text of document 1')
+    words = osa(f"""tell application "TextEdit"
+      repeat with w in windows
+        if (id of w) is not in {textedit["windows"]} then
+          try
+            return text of document of w
+          end try
+        end if
+      end repeat
+    end tell""")
     count = len(words.split())
     return count >= 80 and "water" in words.lower(), f"{count} words"
 
 
 def textedit_clean():
-    osa('tell application "TextEdit" to close (every document whose modified is true) saving no')
+    if running("TextEdit"):
+        osa(f"""tell application "TextEdit"
+          repeat with i in (get id of every window)
+            if (contents of i) is not in {textedit["windows"]} then close window id i saving no
+          end repeat
+        end tell""")
 
 
 PDF = DESKTOP / "scuba-test.pdf"
@@ -281,7 +309,7 @@ def chrome_url():
 
 def maps_check(_):
     url = chrome_url()
-    ok = "/maps/dir/" in url and ("cricket" in url.lower() or "mcg" in url.lower())
+    ok = "/maps/dir/" in url and "api=1" not in url and ("cricket" in url.lower() or "mcg" in url.lower())
     return ok, url[:90]
 
 
@@ -408,6 +436,39 @@ def combo_clean():
     everyday_clean()
 
 
+# Jobs on a page of ours (bench/tasks.html), which can only be done by working the screen.
+PORT = 8766
+page = {"server": None, "result": Path(tempfile.gettempdir()) / "scuba-race.json"}
+
+
+def page_setup(key):
+    chrome_setup()
+    remove(page["result"])
+    page["server"] = subprocess.Popen([sys.executable, str(Path(__file__).with_name("serve.py")), str(PORT), str(page["result"])])
+    time.sleep(0.5)
+    subprocess.run(["open", "-a", "Google Chrome", f"http://127.0.0.1:{PORT}/tasks.html?job={key}"])
+    time.sleep(2)
+
+
+def page_clean():
+    if page["server"]:
+        page["server"].terminate()
+        page["server"].wait()
+        page["server"] = None
+    chrome_clean()
+    remove(page["result"])
+
+
+def page_job(key, request, right, fewest):
+    def check(_):
+        try:
+            result = json.loads(page["result"].read_text())
+        except (OSError, ValueError):
+            return False, "nothing saved"
+        return result.pop("real") and right(result), json.dumps(result)
+    return Job(key, request, check, fewest, setup=lambda: page_setup(key), cleanup=page_clean)
+
+
 JOBS = [
     Job("reminder", f"Add a reminder called {NAME}: drink water, due tomorrow at 9am.", reminder_check, 1,
         setup=reminder_clean, cleanup=reminder_clean, apps=("Reminders",)),
@@ -427,7 +488,7 @@ JOBS = [
         lambda _: ((DESKTOP / f"{NAME} Files.zip").exists(), "zip"), 1,
         setup=files_setup, cleanup=lambda: remove(FILES, DESKTOP / f"{NAME} Files.zip")),
     Job("write", "Open TextEdit and write a new 100-word note about drinking enough water.", textedit_check, 1,
-        cleanup=textedit_clean, apps=("TextEdit",)),
+        setup=textedit_setup, cleanup=textedit_clean, apps=("TextEdit",)),
     Job("export", "Open scuba-test.pdf from the Desktop in Preview and export it as a PNG to the Desktop.",
         lambda _: (PNG.exists(), "png"), 2, setup=pdf_setup, cleanup=lambda: remove(PDF, PNG), apps=("Preview",)),
     Job("sum", "Use Calculator to work out 1234 times 5678 and tell me the answer.",
@@ -454,7 +515,23 @@ JOBS = [
     Job("combo", "Get directions in Google Maps from Melbourne Central to the MCG, take a screenshot of them, and put it "
         f"in a Mail draft to test@example.com with the subject {COMBO}. Don't send it.", combo_check, 2,
         setup=combo_setup, cleanup=combo_clean, apps=("Mail",)),
+    page_job("form", "Fill in the booking form that's open in Chrome and book it: Sam Lee, sam@example.com, 4 guests, "
+             "Friday 15 January 2027 at 7pm, by the window.",
+             lambda r: r == {"name": "Sam Lee", "email": "sam@example.com", "date": "2027-01-15", "time": "7:00pm",
+                             "guests": "4", "seat": "window"}, 1),
+    page_job("shop", "In the mug shop that's open in Chrome, order two of the cheapest blue mug.",
+             lambda r: r == {"cart": {"4": 2}}, 1),
+    page_job("board", "On the House jobs board that's open in Chrome, move Water the plants to Done.",
+             lambda r: "Water the plants" in r["columns"]["Done"] and len(r["columns"]["Done"]) == 2, 1),
+    page_job("settings", "In the settings that are open in Chrome, turn off the weekly summary email, set the daily "
+             "reminder to 8am and save.",
+             lambda r: r == {"name": "Sam Lee", "weekly": False, "offers": False, "reminder": "8am", "visible": True}, 2),
+    page_job("seats", "On the seat map that's open in Chrome, pick the two free seats next to each other in row D and confirm.",
+             lambda r: r == {"seats": ["D6", "D7"]}, 1),
 ]
+# The race: jobs a script can do, then jobs that need the screen. All can be checked without asking for an answer.
+RACE = {"scriptable": ["note", "maps", "sort", "write", "appearance"],
+        "screen only": ["form", "shop", "board", "settings", "seats"]}
 
 
 # MARK: - Running
@@ -469,34 +546,76 @@ def run_scuba(request, engine):
     return answer, looks
 
 
-def run_human(request):
-    print(f"\n  {request}")
-    input("  Press Return to start… ")
-    started = time.time()
-    input("  Do it, then press Return the moment you're done. ")
-    took = time.time() - started
-    answer = input("  If it asked a question, type the answer (or just Return): ")
-    return answer, took
+RETURN_KEY, HARDWARE, RACE_LIMIT = 36, 1, 120
+keys = ctypes.CDLL("/System/Library/Frameworks/CoreGraphics.framework/CoreGraphics")
+keys.CGEventSourceKeyState.argtypes = [ctypes.c_int32, ctypes.c_uint16]
+keys.CGEventSourceKeyState.restype = ctypes.c_bool
 
 
-def one(job, engine, human):
+def wait_for_return():
+    """Waits for the Return key to go down in any app, so the clock starts when the request is sent."""
+    while keys.CGEventSourceKeyState(HARDWARE, RETURN_KEY):
+        time.sleep(0.001)
+    while not keys.CGEventSourceKeyState(HARDWARE, RETURN_KEY):
+        time.sleep(0.001)
+
+
+def chime(name):
+    subprocess.Popen(["afplay", f"/System/Library/Sounds/{name}.aiff"])
+
+
+def race(job, request, by, engine):
+    """Starts the clock when the request goes in and stops it when the job is really done, whoever does it."""
+    scuba, steps = None, []
+    if by == "scuba":
+        command = ["scuba", "do", request] + (["--engine", engine] if engine else [])
+        started = time.time()
+        scuba = subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+    else:
+        subprocess.run(["pbcopy"], input=request, text=True)
+        print(f"\n  {request}\n  At the chime, paste it (it's on the clipboard) and press Return, which starts the clock.", flush=True)
+        chime("Glass")
+        wait_for_return()
+        started = time.time()
+    ended = None
+    while True:
+        looked = time.time()
+        ok, detail = job.check("") if all(running(app) for app in job.apps) else (False, "app not open")
+        if scuba and scuba.poll() is not None and ended is None:
+            ended = looked
+        if ok or looked - started > RACE_LIMIT or (ended and looked - ended > 5):
+            break
+        time.sleep(0.1)
+    if scuba:
+        if scuba.poll() is None and not ok:
+            scuba.terminate()
+        steps = scuba.communicate()[0].strip().splitlines()
+        if not ok:
+            detail += f"  | Scuba said: {steps[-1][:120] if steps else ''!r}"
+    else:
+        chime("Hero" if ok else "Basso")
+        time.sleep(3)  # let the app finish up before the clean-up
+    return ok, detail, looked - started, steps
+
+
+def one(job, engine, by=None):
     open_before = {app: running(app) for app in job.apps}
     if job.setup:
         job.setup()
     request = job.request() if callable(job.request) else job.request
     time.sleep(0.5)
-    looks, took = None, 0.0
+    looks, took, steps = None, 0.0, []
     try:
-        if human:
-            answer, took = run_human(request)
+        if by:
+            ok, detail, took, steps = race(job, request, by, engine)
         else:
             started = time.time()
             answer, looks = run_scuba(request, engine)
             took = time.time() - started
-        time.sleep(0.5)
-        ok, detail = job.check(answer)
-        if not ok and not human:
-            detail += f"  | Scuba said: {answer[:120]!r}"
+            time.sleep(0.5)
+            ok, detail = job.check(answer)
+            if not ok:
+                detail += f"  | Scuba said: {answer[:120]!r}"
     except (subprocess.SubprocessError, OSError) as error:
         ok, detail = False, f"couldn't run: {error}"
     finally:
@@ -505,7 +624,31 @@ def one(job, engine, human):
         for app, was in open_before.items():
             if not was:
                 quit_app(app)
-    return {"job": job.key, "ok": ok, "seconds": round(took, 1), "looks": looks, "fewest": job.fewest, "detail": detail}
+    return {"job": job.key, "ok": ok, "seconds": round(took, 1), "looks": looks, "fewest": job.fewest, "detail": detail,
+            "steps": steps}
+
+
+def race_table():
+    """The latest race by everyone who has run it, side by side."""
+    latest = {}
+    for path in sorted(RESULTS.glob("*-race-*.json")):
+        latest[path.stem.split("-race-")[1]] = json.loads(path.read_text())
+    if not latest:
+        print("No races yet.")
+        return
+    print(f"\n{'job':11}" + "".join(f"{who:>16}" for who in latest))
+    for kind, names in RACE.items():
+        print(f"{kind}")
+        medians = {who: [] for who in latest}
+        for name in names:
+            cells = ""
+            for who, runs in latest.items():
+                mine = [r for r in runs if r["job"] == name]
+                good = [r["seconds"] for r in mine if r["ok"]]
+                medians[who] += [statistics.median(good)] if good else []
+                cells += f"{f'{statistics.median(good):.1f}s' if good else 'failed' if mine else '-':>9} {f'{len(good)}/{len(mine)}':>6}"
+            print(f"  {name:9}{cells}")
+        print(f"  {'median':9}" + "".join(f"{f'{statistics.median(m):.1f}s' if m else '-':>9} {'':6}" for m in medians.values()))
 
 
 def main():
@@ -513,34 +656,39 @@ def main():
     parser.add_argument("--runs", type=int, default=1)
     parser.add_argument("--only", default="")
     parser.add_argument("--engine", default="")
-    parser.add_argument("--human", action="store_true")
+    parser.add_argument("--race", action="store_true")
+    parser.add_argument("--by", default="scuba")
+    parser.add_argument("--table", action="store_true")
     parser.add_argument("--list", action="store_true")
     args = parser.parse_args()
+    if args.table:
+        race_table()
+        return
+    chosen = [job for job in JOBS if not args.race or job.key in sum(RACE.values(), [])]
+    chosen = [job for job in chosen if not args.only or job.key in args.only.split(",")]
     if args.list:
-        for job in JOBS:
+        for job in chosen:
             print(f"{job.key:11} {job.request() if callable(job.request) else job.request}")
         return
-    chosen = [job for job in JOBS if not args.only or job.key in args.only.split(",")]
-    who = "human" if args.human else (args.engine or "scuba")
+    if args.by != "scuba" and not args.race:
+        parser.error("--by only works with --race")
     runs = []
-    for round_ in range(1, (1 if args.human else args.runs) + 1):
+    for round_ in range(1, args.runs + 1):
         for job in chosen:
-            if not args.human:
-                print(f"[{round_}/{args.runs}] {job.key}…", end=" ", flush=True)
-            result = one(job, args.engine, args.human)
+            print(f"[{round_}/{args.runs}] {job.key}…", end=" ", flush=True)
+            result = one(job, args.engine, args.by if args.race else None)
             runs.append(result)
             looks = f", {result['looks']} looks (fewest {result['fewest']})" if result["looks"] is not None else ""
-            print(f"{'✓' if result['ok'] else '✗'} {result['seconds']}s{looks}  {result['detail']}")
+            print(f"{'✓' if result['ok'] else '✗'} {result['seconds']}s{looks}  {result['detail']}", flush=True)
 
     RESULTS.mkdir(exist_ok=True)
-    stamp = time.strftime("%Y-%m-%d-%H%M")
-    (RESULTS / f"{stamp}-{who}.json").write_text(json.dumps(runs, indent=2))
-    human = {}
-    humans = sorted(RESULTS.glob("*-human.json"))
-    if humans and not args.human:
-        human = {r["job"]: r for r in json.loads(humans[-1].read_text())}
+    who = args.engine or args.by
+    (RESULTS / f"{time.strftime('%Y-%m-%d-%H%M')}-{'race-' if args.race else ''}{who}.json").write_text(json.dumps(runs, indent=2))
+    if args.race:
+        race_table()
+        return
 
-    print(f"\n{'job':11} {'done':>5} {'time':>7} {'looks':>6} {'fewest':>6} {'you':>7}")
+    print(f"\n{'job':11} {'done':>5} {'time':>7} {'looks':>6} {'fewest':>6}")
     times, extra, passed = [], [], 0
     for job in chosen:
         mine = [r for r in runs if r["job"] == job.key]
@@ -552,9 +700,7 @@ def main():
         look = statistics.median(looks) if looks else None
         if look:
             extra.append(look / job.fewest)
-        you = human.get(job.key)
-        you_text = f"{you['seconds']}s" if you and you["ok"] else "-"
-        print(f"{job.key:11} {good}/{len(mine):<3} {seconds:6.1f}s {look if look else '-':>6} {job.fewest:>6} {you_text:>7}")
+        print(f"{job.key:11} {good}/{len(mine):<3} {seconds:6.1f}s {look if look else '-':>6} {job.fewest:>6}")
     print(f"\nDone right: {passed}/{len(runs)}   median time: {statistics.median(times):.1f}s"
           + (f"   looks vs fewest: {statistics.mean(extra):.1f}x" if extra else ""))
 

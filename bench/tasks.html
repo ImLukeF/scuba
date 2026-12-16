@@ -1,0 +1,174 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Scuba race</title>
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<style>
+  :root { color-scheme: light; font-family: -apple-system, BlinkMacSystemFont, "Inter", sans-serif; }
+  body { margin: 0; padding: 40px 24px 80px; background: #f5f5f7; color: #1d1d1f; }
+  main { max-width: 860px; margin: 0 auto; }
+  h1 { margin: 0 0 24px; font-size: 28px; font-weight: 600; }
+  .card { background: #fff; border-radius: 18px; padding: 24px; }
+  label { display: block; margin-bottom: 16px; font-size: 14px; color: #6e6e73; }
+  label.row { display: flex; align-items: center; gap: 10px; color: #1d1d1f; font-size: 16px; }
+  input:not([type=checkbox]):not([type=radio]), select { display: block; margin-top: 6px; width: 100%; box-sizing: border-box; font: inherit; font-size: 16px; padding: 10px 12px; border: 1px solid #d2d2d7; border-radius: 10px; background: #fff; color: #1d1d1f; }
+  button { font: inherit; font-size: 16px; padding: 10px 18px; border: 0; border-radius: 12px; background: #1d1d1f; color: #fff; cursor: pointer; }
+  button.quiet { background: #e8e8ed; color: #1d1d1f; }
+  .shop { display: grid; grid-template-columns: repeat(3, 1fr); gap: 16px; }
+  .item { background: #fff; border-radius: 18px; padding: 20px; }
+  .item svg { display: block; margin: 0 auto 12px; }
+  .item p { margin: 0 0 12px; display: flex; justify-content: space-between; }
+  .bar { display: flex; justify-content: space-between; align-items: center; margin-bottom: 20px; }
+  .board { display: grid; grid-template-columns: repeat(3, 1fr); gap: 16px; }
+  .column { background: #e8e8ed; border-radius: 18px; padding: 14px; min-height: 360px; }
+  .column h2 { margin: 4px 6px 12px; font-size: 16px; }
+  .task { background: #fff; border-radius: 12px; padding: 14px; margin-bottom: 10px; cursor: grab; user-select: none; touch-action: none; }
+  .task.held { position: fixed; pointer-events: none; opacity: .9; z-index: 2; }
+  .tabs { display: flex; gap: 8px; margin-bottom: 20px; }
+  .tabs button[aria-selected=false] { background: #e8e8ed; color: #1d1d1f; }
+  canvas { display: block; margin: 0 auto 20px; cursor: pointer; }
+  #done { margin-top: 20px; font-size: 18px; font-weight: 600; }
+</style>
+</head>
+<body>
+<main id="main"></main>
+<script>
+// Jobs that can only be done through the page: a form, a shop, a board, settings and a drawn seat map.
+// Each posts what was done to /result, with whether it came from real input rather than page scripting.
+const main = document.getElementById("main");
+const find = (selector) => main.querySelector(selector);
+
+function finish(event, result) {
+  fetch("/result", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ ...result, real: event.isTrusted }) });
+  let done = document.getElementById("done");
+  if (!done) { done = document.createElement("p"); done.id = "done"; main.append(done); }
+  done.textContent = "Saved.";
+}
+
+const pages = {
+  form() {
+    main.innerHTML = `<h1>Book a table</h1><form class="card">
+      <label>Name<input name="name" autocomplete="off"></label>
+      <label>Email<input name="email" type="text" autocomplete="off"></label>
+      <label>Date<input name="date" type="date"></label>
+      <label>Time<select name="time"><option value="">Choose a time</option>${["5:30pm", "6:00pm", "6:30pm", "7:00pm", "7:30pm", "8:00pm"].map((t) => `<option>${t}</option>`).join("")}</select></label>
+      <label>Guests<select name="guests">${[1, 2, 3, 4, 5, 6].map((n) => `<option>${n}</option>`).join("")}</select></label>
+      <label class="row"><input type="radio" name="seat" value="inside" checked>Inside</label>
+      <label class="row"><input type="radio" name="seat" value="window">By the window</label>
+      <label class="row"><input type="radio" name="seat" value="outside">Outside</label>
+      <button>Book</button></form>`;
+    find("form").addEventListener("submit", (event) => {
+      event.preventDefault();
+      finish(event, Object.fromEntries(new FormData(event.target)));
+    });
+  },
+
+  shop() {
+    const items = [["#d9483b", 14], ["#2f6fde", 24], ["#f2b705", 12], ["#3a9d5d", 18], ["#2f6fde", 16], ["#8a8a8e", 11],
+      ["#d9483b", 19], ["#f2b705", 15], ["#2f6fde", 21], ["#8a8a8e", 13], ["#3a9d5d", 12], ["#d9483b", 10]];
+    const cart = {};
+    main.innerHTML = `<div class="bar"><h1>Mugs</h1><button id="order">Place order (<span id="count">0</span>)</button></div><div class="shop">${items.map(([colour, price], i) => `
+      <div class="item"><svg width="96" height="84" viewBox="0 0 96 84"><rect x="12" y="8" width="56" height="68" rx="10" fill="${colour}"/><path d="M68 24h8a12 12 0 0 1 0 34h-8" fill="none" stroke="${colour}" stroke-width="8"/></svg>
+      <p><span>Mug</span><strong>$${price}</strong></p><button class="quiet" data-item="${i}">Add</button></div>`).join("")}</div>`;
+    main.addEventListener("click", (event) => {
+      const item = event.target.dataset?.item;
+      if (item !== undefined) {
+        cart[item] = (cart[item] || 0) + 1;
+        find("#count").textContent = Object.values(cart).reduce((a, b) => a + b, 0);
+      } else if (event.target.closest("#order")) finish(event, { cart });
+    });
+  },
+
+  board() {
+    const columns = { "To do": ["Book the dentist", "Water the plants", "Call the plumber"], Doing: ["Paint the fence"], Done: ["Pay the rent"] };
+    main.innerHTML = `<h1>House jobs</h1><div class="board">${Object.entries(columns).map(([name, tasks]) =>
+      `<div class="column" data-name="${name}"><h2>${name}</h2>${tasks.map((t) => `<div class="task">${t}</div>`).join("")}</div>`).join("")}</div>`;
+    main.addEventListener("pointerdown", (down) => {
+      const task = down.target.closest(".task");
+      if (!task) return;
+      const box = task.getBoundingClientRect();
+      task.style.width = `${box.width - 28}px`;
+      const move = (event) => {
+        task.classList.add("held");
+        task.style.left = `${event.clientX - (down.clientX - box.left)}px`;
+        task.style.top = `${event.clientY - (down.clientY - box.top)}px`;
+      };
+      const up = (event) => {
+        removeEventListener("pointermove", move);
+        const column = document.elementFromPoint(event.clientX, event.clientY)?.closest(".column");
+        task.classList.remove("held");
+        task.removeAttribute("style");
+        if (!column || column === task.parentElement) return;
+        column.append(task);
+        finish(event, { columns: Object.fromEntries([...main.querySelectorAll(".column")].map((c) => [c.dataset.name, [...c.querySelectorAll(".task")].map((t) => t.textContent)])) });
+      };
+      addEventListener("pointermove", move);
+      addEventListener("pointerup", up, { once: true });
+    });
+  },
+
+  settings() {
+    const state = { name: "Sam Lee", weekly: true, offers: false, reminder: "9am", visible: true };
+    const box = (key, text) => `<label class="row"><input type="checkbox" data-key="${key}" ${state[key] ? "checked" : ""}>${text}</label>`;
+    const tabs = {
+      Profile: () => `<label>Name<input data-key="name" value="${state.name}"></label>`,
+      Notifications: () => box("weekly", "Weekly summary email") + box("offers", "Offers and news")
+        + `<label>Daily reminder<select data-key="reminder">${["7am", "8am", "9am", "10am"].map((t) => `<option ${t === state.reminder ? "selected" : ""}>${t}</option>`).join("")}</select></label>`,
+      Privacy: () => box("visible", "Show my profile to others"),
+    };
+    main.innerHTML = `<h1>Settings</h1><div class="tabs">${Object.keys(tabs).map((t) => `<button role="tab">${t}</button>`).join("")}</div><div class="card"></div><p><button id="save">Save</button></p>`;
+    const show = (name) => {
+      find(".card").innerHTML = tabs[name]();
+      main.querySelectorAll("[role=tab]").forEach((tab) => tab.setAttribute("aria-selected", tab.textContent === name));
+    };
+    show("Profile");
+    main.addEventListener("change", ({ target }) => { state[target.dataset.key] = target.type === "checkbox" ? target.checked : target.value; });
+    main.addEventListener("click", (event) => {
+      if (event.target.matches("[role=tab]")) show(event.target.textContent);
+      if (event.target.id === "save") finish(event, state);
+    });
+  },
+
+  seats() {
+    const rows = "ABCDEF", across = 10, size = 46, left = 60, top = 70;
+    const taken = new Set(["A1", "A2", "A5", "B3", "B4", "B8", "C1", "C6", "C7", "D1", "D3", "D4", "D5", "D8", "D10", "E2", "E9", "F4"]);
+    const chosen = new Set();
+    main.innerHTML = `<h1>Pick your seats</h1><div class="card"><canvas width="1120" height="760" style="width:560px;height:380px"></canvas><button id="confirm">Confirm seats</button></div>`;
+    const canvas = find("canvas"), pen = canvas.getContext("2d");
+    pen.scale(2, 2);
+    const draw = () => {
+      pen.clearRect(0, 0, 560, 380);
+      pen.font = "16px -apple-system, sans-serif";
+      pen.textAlign = "center";
+      pen.fillStyle = "#6e6e73";
+      pen.fillText("Screen", 290, 30);
+      for (const [r, row] of [...rows].entries()) {
+        pen.fillStyle = "#6e6e73";
+        pen.fillText(row, 34, top + r * size + 24);
+        for (let n = 1; n <= across; n++) {
+          const seat = row + n;
+          pen.fillStyle = chosen.has(seat) ? "#2f6fde" : taken.has(seat) ? "#c7c7cc" : "#3a9d5d";
+          pen.beginPath();
+          pen.roundRect(left + (n - 1) * size, top + r * size, 36, 36, 8);
+          pen.fill();
+        }
+      }
+      pen.fillStyle = "#6e6e73";
+      pen.fillText("Green: free    Grey: taken    Blue: yours", 290, 366);
+    };
+    draw();
+    canvas.addEventListener("click", (event) => {
+      const n = Math.floor((event.offsetX - left) / size) + 1, row = rows[Math.floor((event.offsetY - top) / size)];
+      if (!row || n < 1 || n > across || taken.has(row + n)) return;
+      if (!chosen.delete(row + n)) chosen.add(row + n);
+      draw();
+    });
+    find("#confirm").addEventListener("click", (event) => finish(event, { seats: [...chosen].sort() }));
+  },
+};
+
+pages[new URLSearchParams(location.search).get("job")]();
+</script>
+</body>
+</html>
