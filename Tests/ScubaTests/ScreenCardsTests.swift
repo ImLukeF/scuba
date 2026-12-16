@@ -96,21 +96,27 @@ struct ScreenCardsTests {
     }
   }
 
-  @MainActor @Test func labelsPassClicksThroughAndResize() {
+  @MainActor @Test func notesStartWhereAskedAndFitTheirText() {
     _ = NSApplication.shared
-    let box = ScreenCardPanel()
-    let point = CGPoint(x: 400, y: 300)
     let area = CGRect(x: 0, y: 0, width: 800, height: 600)
-    func show(_ text: String) {
-      box.place(ScreenCard(text: text, point: point), at: point, in: area, avoiding: [])
+    func show(_ text: String) -> ScreenCardPanel {
+      let box = ScreenCardPanel(ScreenCard(text: text, point: .zero))
+      box.place(at: CGPoint(x: 100, y: 500), in: area, avoiding: [])
+      return box
     }
-    show("Short")
-    let small = box.frame
-    #expect(small.width < 150 && small.height >= 32)
-    #expect(box.ignoresMouseEvents && !box.isVisible)
-    #expect(abs(small.midX - point.x) <= 1 && abs(small.midY - point.y) <= 1)
-    show(String(repeating: "This spans several lines of text. ", count: 3))
-    #expect(box.frame.height > small.height && box.frame.width > small.width)
-    #expect(area.contains(box.frame))
+    let small = show("Short")
+    #expect(small.ignoresMouseEvents && !small.isVisible)
+    #expect(small.card.minX == 100 && small.card.maxY == 500 && small.card.width < 100)
+    let list = show("Brownies\n2 eggs\n1 cup sugar")
+    #expect(list.card.height > small.card.height * 2 && list.card.maxY == 500)
+    let long = show(String(repeating: "This spans several lines of text. ", count: 8))
+    #expect(long.card.width <= 380 && area.contains(long.card))
+  }
+
+  @Test func aListIsOneNote() {
+    var reader = ReplyReader()
+    reader.add("note 10 20 Brownies\\n2 eggs\ndone")
+    reader.finish()
+    #expect(reader.notes.first?["text"] as? String == "Brownies\n2 eggs")
   }
 }

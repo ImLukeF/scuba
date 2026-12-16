@@ -145,7 +145,7 @@ struct ReplyReader {
   private static func placed(_ text: String) -> [String: Any] {
     let parts = text.split(separator: " ", maxSplits: 2)
     guard parts.count == 3, let x = Double(parts[0]), let y = Double(parts[1]) else { return [:] }
-    return ["x": x, "y": y, "text": unquoted(String(parts[2]))]
+    return ["x": x, "y": y, "text": unescaped(unquoted(String(parts[2]))[...])]
   }
 
   /// "100 200 300 80 blue Monday": a part of the screen, its colour, and what it says.

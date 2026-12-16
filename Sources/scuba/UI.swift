@@ -36,8 +36,7 @@ final class OverlayWindow {
   let model: Model
   private var screen: NSScreen?
   private var cards = NoteBoard.shared.cards
-  private var annotations: [ScreenCardPanel] = []
-  private var marks: [MarkPanel] = []
+  private var shown: [(card: ScreenCard, panel: AnnotationPanel)] = []
 
   init(model: Model) {
     self.model = model
@@ -61,7 +60,7 @@ final class OverlayWindow {
     model.hide = { [weak self] in self?.hide() }
     model.renderCards = { [weak self] cards in
       self?.cards = cards
-      self?.placeCards()
+      self?.placeCards(new: true)
     }
     NotificationCenter.default.addObserver(self, selector: #selector(screensChanged),
       name: NSApplication.didChangeScreenParametersNotification, object: nil)
@@ -94,35 +93,38 @@ final class OverlayWindow {
     placeCards()
   }
 
-  private func placeCards() {
+  /// Puts up what's new, takes down what's gone, and leaves the rest where it is. What comes back at launch or after
+  /// hiding is just there; only something new writes itself out.
+  private func placeCards(new: Bool = false) {
     let screens = NSScreen.screens
     guard let top = screens.first?.frame.maxY else { return }
-    var occupied = [panel.frame]
-    let coloured = cards.filter { $0.size != nil }
-    while marks.count < coloured.count { marks.append(MarkPanel()) }
-    while marks.count > coloured.count { marks.removeLast().orderOut(nil) }
-    for (mark, card) in zip(marks, coloured) {
-      let size = card.size ?? .zero
-      mark.place(card, in: CGRect(x: card.point.x - size.width / 2, y: top - card.point.y - size.height / 2, width: size.width, height: size.height))
-      if !mark.isVisible { mark.orderFrontRegardless() }
-    }
-    var count = 0
-    for card in cards where card.size == nil {
+    var before = shown, occupied = [panel.frame], swept = 0
+    shown = []
+    for card in cards {
       let point = CGPoint(x: card.point.x, y: top - card.point.y)
       guard let display = screens.first(where: { $0.frame.insetBy(dx: -0.01, dy: -0.01).contains(point) }) else { continue }
-      if annotations.count == count { annotations.append(ScreenCardPanel()) }
-      let box = annotations[count]
-      box.place(card, at: point, in: display.visibleFrame.insetBy(dx: 6, dy: 6), avoiding: occupied)
+      let kept = before.firstIndex { $0.card == card }.map { before.remove(at: $0).panel }
+      let box = kept ?? (card.size == nil ? ScreenCardPanel(card) : MarkPanel(card))
+      if let text = box as? ScreenCardPanel {
+        text.place(at: point, in: display.visibleFrame.insetBy(dx: 6, dy: 6), avoiding: occupied)
+        occupied.append(text.card)
+        if kept == nil, new { text.write() }
+      } else if let size = card.size {
+        box.setFrame(CGRect(x: point.x - size.width / 2, y: point.y - size.height / 2, width: size.width, height: size.height), display: true)
+        if kept == nil, new {
+          (box as? MarkPanel)?.write(after: Double(swept) * 0.14)
+          swept += 1
+        }
+      }
       if !box.isVisible { box.orderFrontRegardless() }
-      occupied.append(box.frame)
-      count += 1
+      shown.append((card, box))
     }
-    while annotations.count > count { annotations.removeLast().orderOut(nil) }
-    noteOverlayWindows(pill: panel.windowNumber, notes: (marks + annotations).map(\.windowNumber))
+    for old in before { old.panel.orderOut(nil) }
+    noteOverlayWindows(pill: panel.windowNumber, notes: shown.map(\.panel.windowNumber))
   }
 
   private func hide() {
-    for annotation in marks + annotations { annotation.orderOut(nil) }
+    for annotation in shown { annotation.panel.orderOut(nil) }
     panel.orderOut(nil)
     noteOverlayWindows(pill: nil)
   }

@@ -71,7 +71,7 @@ instead of a screenshot. For things that move or flash too fast for screenshots.
 whatever sets it off.
 camera — look through the Mac's camera, for something the user wants you to see that's in front of them and not on \
 screen. Your next look comes with the photo.
-snap 100 200 600 400 — take a full-sharpness picture of that part of the screenshot, marks and notes included, onto the \
+snap 100 200 600 400 — take a full-sharpness picture of that part of the screenshot, marks and notes included once your reply that made them has ended, onto the \
 clipboard, ready for key cmd+v. snap e12 takes a control, snap window the front window, snap alone the whole screen. Add \
 a path to save it instead: snap window ~/Desktop/chart.png. Use this, not the Mac's screenshot shortcuts, and take just \
 the part that matters unless they want it all.
@@ -88,7 +88,8 @@ answer Melbourne, 21° — done, and the user needs to read this: the answer to 
 they asked. One short line.
 
 Text on screen, only when asked or truly needed:
-note 420 230 Best price — puts text at that spot, only when the user asks for it. It stays until they ask for it to go.
+note 420 230 Best price — writes text starting at that spot, only when the user asks for it. \\n starts a new line, so a \
+list is one note. Put it in clear space near what it's about. It stays until they ask for it to go.
 mark 100 200 300 80 blue Monday — a see-through coloured box over that part, with a label if you give one, to point \
 out or colour-code what's there. red, orange, yellow, green, blue, purple, pink or gray. It stays like a note.
 unnote n2 — removes a note the user asked to remove; "unnote all" removes every one, marks too
