@@ -10,7 +10,7 @@ It doesn't talk back. It shows what it's doing beside a small indicator at the t
 - **Quick.** It starts working out your request while you're still talking, and runs it the moment you finish.
 - **Colour-coded.** "Colour in each day on this chart." It puts see-through labelled boxes over what's there.
 - **Pictures and recordings.** "Put a picture of this chart in a reply to Leah." It takes just the part you mean.
-- **The camera.** "Look at this recipe." Hold it up and Scuba reads it. The photo goes to your chosen brain and isn't kept.
+- **The camera.** "Look at this recipe." Hold it up and Scuba reads it. The photo goes to your chosen brain and isn't kept. Hold up a bank card and its number is blurred.
 - **Long jobs.** It can work through 3D, design and editing apps a stage at a time, for up to 20 minutes.
 - **Terminals are locked.** Scuba can't open or type in one unless you ask for it by name.
 - **Stop any time.** Press Escape twice, or just move the mouse while it's acting.

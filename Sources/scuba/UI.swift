@@ -257,6 +257,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     makeMenu()
     server.start(model: model)
     model.warmUp()
+    readyCardReading()
     if !AXIsProcessTrusted() || !CGPreflightScreenCaptureAccess() { askPermissions() }
   }
 
