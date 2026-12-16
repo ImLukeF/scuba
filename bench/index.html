@@ -1,0 +1,136 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Scuba bench</title>
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<style>
+  :root { color-scheme: dark; font-family: -apple-system, BlinkMacSystemFont, "Inter", sans-serif; }
+  body { margin: 0; min-height: 100vh; display: grid; place-items: center; background: #000; color: #fff; }
+  .card { width: 420px; padding: 28px; border-radius: 28px; background: #1c1c1e; text-align: center; }
+  h1 { margin: 0 0 6px; font-size: 22px; font-weight: 600; }
+  .hint { margin: 0 0 24px; color: #a1a1a6; font-size: 15px; }
+  .grid { display: grid; grid-template-columns: repeat(3, 56px); gap: 36px; justify-content: center; margin: 12px 0 28px; }
+  .dot { width: 56px; height: 56px; border-radius: 50%; border: 0; background: #4a4a4e; cursor: pointer; padding: 0; }
+  .dot.go { background: #34c759; }
+  .number { font-size: 140px; font-weight: 700; line-height: 1; height: 160px; margin: 8px 0 16px; font-variant-numeric: tabular-nums; }
+  .score { min-height: 24px; font-size: 18px; color: #7ee787; }
+  button.start { font: inherit; font-size: 17px; padding: 12px 28px; border-radius: 14px; border: 0; background: #fff; color: #000; cursor: pointer; }
+  input { font: inherit; font-size: 18px; width: 100%; box-sizing: border-box; padding: 12px; border-radius: 12px; border: 1px solid #3a3a3c; background: #000; color: #fff; margin-bottom: 12px; }
+  .hidden { display: none; }
+  nav { margin-top: 20px; font-size: 14px; } nav a { color: #a1a1a6; margin: 0 8px; }
+</style>
+</head>
+<body>
+<main class="card" id="card"></main>
+<script>
+// Two tests for how fast Scuba sees and acts. Each posts its result to /result when it ends, for scripts/bench.sh.
+const test = new URLSearchParams(location.search).get("test") || "reaction";
+const card = document.getElementById("card");
+const sleep = (ms) => new Promise((done) => setTimeout(done, ms));
+const median = (list) => { const s = [...list].sort((a, b) => a - b); return s.length ? s[Math.floor(s.length / 2)] : null; };
+
+function finish(result) {
+  fetch("/result", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ test, ...result }) })
+    .catch(() => undefined);
+}
+
+function nav() {
+  return `<nav><a href="?test=reaction">Reaction</a><a href="?test=perception">Perception</a></nav>`;
+}
+
+// Reaction: one of nine dots turns green after a random wait; the time to click it is the score.
+function reaction() {
+  const ROUNDS = 5, TIMEOUT = 30_000;
+  card.innerHTML = `
+    <h1>Reaction time</h1>
+    <p class="hint">Press Start, then click the green dot as soon as it turns green. ${ROUNDS} rounds.</p>
+    <div class="grid">${Array.from({ length: 9 }, (_, i) => `<button class="dot" aria-label="Dot ${i + 1}"></button>`).join("")}</div>
+    <div class="score" id="score"></div>
+    <p><button class="start" id="start">Start</button></p>${nav()}`;
+  const dots = [...card.querySelectorAll(".dot")];
+  const score = document.getElementById("score");
+  const start = document.getElementById("start");
+  let target = null, shownAt = 0, clicked = null;
+  const times = [];
+  let misses = 0, timeouts = 0;
+  dots.forEach((dot) => dot.addEventListener("click", () => {
+    if (dot === target) clicked?.(performance.now() - shownAt);
+    else misses++;
+  }));
+  start.addEventListener("click", async () => {
+    start.classList.add("hidden");
+    for (let round = 1; round <= ROUNDS; round++) {
+      score.textContent = `Round ${round} of ${ROUNDS}: wait for green…`;
+      await sleep(1500 + Math.random() * 2500);
+      target = dots[Math.floor(Math.random() * dots.length)];
+      target.classList.add("go");
+      shownAt = performance.now();
+      const ms = await Promise.race([new Promise((done) => (clicked = done)), sleep(TIMEOUT).then(() => null)]);
+      target.classList.remove("go");
+      target = null;
+      clicked = null;
+      if (ms == null) { timeouts++; score.textContent = "Too slow"; }
+      else { times.push(Math.round(ms)); score.textContent = `${Math.round(ms)} ms`; }
+      await sleep(800);
+    }
+    const typical = median(times);
+    score.textContent = times.length ? `Done. Median ${typical} ms (${times.join(", ")})` : "Done. No dots clicked in time.";
+    finish({ times, medianMs: typical, misses, timeouts });
+  });
+}
+
+// Perception: numbers flash faster each round; after each round, type every number you saw.
+function perception() {
+  const PER_SECOND = [1, 2, 4, 8, 15, 30], COUNT = 6;
+  card.innerHTML = `
+    <h1>Perception</h1>
+    <p class="hint">Press Start and remember the numbers. After each round, type every number you saw, in order.</p>
+    <div class="number" id="number"></div>
+    <div class="score" id="score"></div>
+    <form id="form" class="hidden"><input id="answer" aria-label="Numbers you saw" autocomplete="off" placeholder="e.g. 12 47 83"><button class="start">Submit</button></form>
+    <p><button class="start" id="start">Start</button></p>${nav()}`;
+  const number = document.getElementById("number");
+  const score = document.getElementById("score");
+  const form = document.getElementById("form");
+  const answer = document.getElementById("answer");
+  const start = document.getElementById("start");
+  const rounds = [];
+  start.addEventListener("click", async () => {
+    start.classList.add("hidden");
+    for (const rate of PER_SECOND) {
+      score.textContent = `${rate} a second`;
+      await sleep(1200);
+      const shown = [];
+      while (shown.length < COUNT) {
+        const n = 10 + Math.floor(Math.random() * 90);
+        if (n !== shown.at(-1)) shown.push(n);
+      }
+      for (const n of shown) {
+        number.textContent = n;
+        await sleep(1000 / rate);
+      }
+      number.textContent = "";
+      form.classList.remove("hidden");
+      answer.value = "";
+      answer.focus();
+      const typed = await new Promise((done) => form.onsubmit = (event) => { event.preventDefault(); done(answer.value); });
+      form.classList.add("hidden");
+      const seen = (typed.match(/\d+/g) || []).map(Number);
+      const left = [...seen];
+      const correct = shown.filter((n) => { const i = left.indexOf(n); if (i < 0) return false; left.splice(i, 1); return true; }).length;
+      rounds.push({ perSecond: rate, shown, typed: seen, correct });
+      score.textContent = `${correct} of ${COUNT} at ${rate} a second`;
+      await sleep(900);
+    }
+    const best = rounds.filter((r) => r.correct === COUNT).map((r) => r.perSecond);
+    const fps = best.length ? Math.max(...best) : 0;
+    score.textContent = `Done. All ${COUNT} caught at up to ${fps} a second.`;
+    finish({ rounds, fps });
+  });
+}
+
+(test === "perception" ? perception : reaction)();
+</script>
+</body>
+</html>

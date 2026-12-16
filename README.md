@@ -49,6 +49,12 @@ scuba act '{"type":"click_ref","ref":"e12"}'          # act on the refs from the
 
 `scuba help` lists everything. The command talks to the running app, so it uses the app's permissions.
 
+## Bench
+
+Two tests of how fast Scuba sees and acts: `scripts/bench.sh reaction` (click a dot the moment it turns green) and
+`scripts/bench.sh perception` (remember numbers flashed faster each round). Each opens the test in your browser, has
+Scuba take it, and prints the score.
+
 ## Licence
 
 MIT. See [LICENSE](LICENSE).
