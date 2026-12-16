@@ -7,7 +7,7 @@
     python3 bench/suite.py --race             the race: five jobs scripts can do, five that need the screen
     python3 bench/suite.py --race --by other     another app (or you) does the race; the request is on the clipboard
     python3 bench/suite.py --table            the latest race results side by side
-    python3 bench/suite.py --hard             longer work: 3D, animation, code, marking up a chart, replying with pictures
+    python3 bench/suite.py --hard             longer work, easiest first: dragging, code, slides, 3D and animation
     python3 bench/suite.py --command 'other do {request}' --name other   another command-line agent does the jobs
     python3 bench/suite.py --list             the jobs
 
@@ -16,6 +16,7 @@ Looks are compared with the fewest a person working from the screen would need. 
 """
 import argparse
 import ctypes
+import html
 import json
 import os
 import re
@@ -26,6 +27,7 @@ import subprocess
 import sys
 import tempfile
 import time
+import zipfile
 from pathlib import Path
 
 HOME = Path.home()
@@ -494,7 +496,7 @@ def page_job(key, request, right, fewest):
     return Job(key, request, check, fewest, setup=lambda: page_setup(key), cleanup=page_clean)
 
 
-# MARK: - Hard jobs: what a person would show a client, checked by opening what Scuba made.
+# MARK: - Hard jobs, easiest first: what a person would show a client, checked by opening what was made.
 
 MODEL = DESKTOP / "scuba-test.blend"
 BLENDER = "/Applications/Blender.app/Contents/MacOS/Blender"
@@ -776,6 +778,185 @@ def terrain_check(_):
     return "google" in url and "/maps" in url and "!1e3" in url and tilt is not None and float(tilt.group(1)) > 10, url[:140]
 
 
+APP = DESKTOP / "scuba-test-app"
+CART = """/// A shopping cart.
+public struct Cart {
+    public private(set) var lines: [(name: String, cents: Int, count: Int)] = []
+    public init() {}
+
+    /// Adding something that's already there adds to its count.
+    public mutating func add(_ name: String, cents: Int, count: Int = 1) {
+        if let i = lines.firstIndex(where: { $0.name == name }) {
+            lines[i].count = count
+        } else {
+            lines.append((name, cents, count))
+        }
+    }
+
+    /// Ten percent off orders of $100 or more.
+    public var total: Int {
+        let sum = lines.reduce(0) { $0 + $1.cents * $1.count }
+        return sum > 10_000 ? sum * 9 / 10 : sum
+    }
+}
+"""
+CART_TESTS = """import Testing
+import Cart
+
+@Test func addingTwiceCountsBoth() {
+    var cart = Cart()
+    cart.add("Mug", cents: 1500)
+    cart.add("Mug", cents: 1500, count: 2)
+    #expect(cart.total == 4500)
+}
+
+@Test func discountStartsAtOneHundredDollars() {
+    var cart = Cart()
+    cart.add("Lamp", cents: 10_000)
+    #expect(cart.total == 9_000)
+}
+"""
+MORE_CART_TESTS = """
+@Test func smallOrdersPayFullPrice() {
+    var cart = Cart()
+    cart.add("Pen", cents: 250, count: 3)
+    cart.add("Pad", cents: 999)
+    #expect(cart.total == 1749)
+    #expect(cart.lines.count == 2)
+}
+"""
+
+
+def bug_files():
+    remove(APP)
+    (APP / "Sources" / "Cart").mkdir(parents=True)
+    (APP / "Tests" / "CartTests").mkdir(parents=True)
+    (APP / "Package.swift").write_text("""// swift-tools-version: 6.0
+import PackageDescription
+let package = Package(name: "Cart", products: [.library(name: "Cart", targets: ["Cart"])],
+    targets: [.target(name: "Cart"), .testTarget(name: "CartTests", dependencies: ["Cart"])])
+""")
+    (APP / "Sources" / "Cart" / "Cart.swift").write_text(CART)
+    (APP / "Tests" / "CartTests" / "CartTests.swift").write_text(CART_TESTS)
+
+
+def bug_setup():
+    bug_files()
+    subprocess.run(["open", "-a", "Xcode", str(APP / "Package.swift")])
+    time.sleep(10)
+
+
+def bug_check(_):
+    """Our own copy of the tests, plus one Scuba hasn't seen, against the code it left."""
+    code = (APP / "Sources" / "Cart" / "Cart.swift").read_text()
+    if code == CART:
+        return False, "the code is as it was"
+    with tempfile.TemporaryDirectory() as folder:
+        copy = Path(folder) / "app"
+        shutil.copytree(APP, copy, ignore=shutil.ignore_patterns(".build", ".swiftpm"))
+        (copy / "Tests" / "CartTests" / "CartTests.swift").write_text(CART_TESTS + MORE_CART_TESTS)
+        done = subprocess.run(["swift", "test", "--package-path", str(copy)], capture_output=True, text=True, timeout=300)
+    failed = re.findall(r"Test (\w+)\(\) failed", done.stdout + done.stderr)
+    return done.returncode == 0, f"tests pass: {done.returncode == 0} {failed}"
+
+
+def bug_clean():
+    osa(f'tell application "Xcode" to close (every document whose path starts with "{APP}") saving no')
+    quiet = osa('tell application "Xcode" to count documents')
+    if quiet == "0":
+        osa('tell application "Xcode" to close every window')
+    remove(APP)
+
+
+GAME = DESKTOP / "scuba-test-game.html"
+PLAY = """<script>addEventListener('load', () => setTimeout(() => {
+  const groups = {};
+  for (const e of document.body.querySelectorAll('*')) if (!e.children.length) (groups[e.tagName + '.' + (e.classList[0] || '')] ??= []).push(e);
+  const cells = Object.values(groups).find((g) => g.length === 9) || [];
+  for (const i of [0, 3, 1, 4, 2]) cells[i]?.click();
+  setTimeout(() => {
+    const out = document.createElement('pre');
+    out.id = 'played';
+    out.textContent = JSON.stringify({ cells: cells.map((c) => c.textContent.trim()), says: document.body.innerText.slice(0, 300) });
+    document.body.append(out);
+  }, 800);
+}, 300));</script>"""
+
+
+def game_check(_):
+    """Plays a game in a hidden browser: X takes the top row, O two of the middle."""
+    if not GAME.exists():
+        return False, "no page saved"
+    with tempfile.TemporaryDirectory() as folder:
+        copy = Path(folder) / "game.html"
+        copy.write_text(GAME.read_text() + PLAY)
+        done = subprocess.run(["/Applications/Google Chrome.app/Contents/MacOS/Google Chrome", "--headless", f"--user-data-dir={folder}/profile",
+                               "--virtual-time-budget=3000", "--dump-dom", copy.as_uri()], capture_output=True, text=True, timeout=60)
+    played = re.search(r'<pre id="played">(.*?)</pre>', done.stdout, re.S)
+    if not played:
+        return False, "couldn't be played"
+    played = json.loads(html.unescape(played.group(1)))
+    marks = [c.upper() for c in played["cells"]]
+    shown = GAME.name in chrome_url()
+    return marks[:5] == ["X", "X", "X", "O", "O"] and "win" in played["says"].lower() and shown, f"open in Chrome: {shown}, {played}"
+
+
+DECK = DESKTOP / "scuba-test.pptx"
+
+
+def deck_check(_):
+    if not DECK.exists():
+        return False, "no deck saved"
+    with zipfile.ZipFile(DECK) as file:
+        slides = [file.read(name).decode() for name in sorted(file.namelist()) if re.fullmatch(r"ppt/slides/slide\d+\.xml", name)]
+    words = [" ".join(re.findall(r"<a:t>([^<]*)</a:t>", slide)) for slide in slides]
+    lines = [sum(1 for p in re.findall(r"<a:p>.*?</a:p>", slide, re.S) if "<a:t>" in p) for slide in slides]
+    table = [w for w, slide in zip(words, slides) if "<a:tbl>" in slide]
+    ok = len(slides) == 3 and max(lines) >= 4 and len(table) == 1 and all(w in table[0] for w in ("Mon", "Tue", "Wed", "4", "6", "8"))
+    return ok, f"{len(slides)} slides: {[w[:60] for w in words]}, tables: {len(table)}"
+
+
+def table_check(_):
+    shapes = in_model(SHAPES)
+    if shapes is None:
+        return False, "no Blender file saved"
+    glass = in_model("""
+out = []
+for o in bpy.context.scene.objects:
+    for m in (o.data.materials if o.type == 'MESH' else []):
+        for n in (m.node_tree.nodes if m and m.node_tree else []):
+            if n.type == 'BSDF_GLASS' or n.type == 'BSDF_PRINCIPLED' and n.inputs['Transmission Weight'].default_value > 0.5: out.append(o.name)
+""") or []
+    ball = next((s for s in shapes if s["name"] in glass), None)
+    top = max((s for s in shapes if s["size"][2] < 0.4 * min(s["size"][:2]) and s is not ball), key=lambda s: s["size"][0], default=None)
+    if not ball or not top:
+        return False, f"glass: {glass}, top: {top}"
+    surface = top["middle"][2] + top["size"][2] / 2
+    legs = [s for s in shapes if s["size"][2] > 1.5 * max(s["size"][:2]) and s["middle"][2] < top["middle"][2]]
+    corners = {(s["middle"][0] > top["middle"][0], s["middle"][1] > top["middle"][1]) for s in legs}
+    rests = abs(ball["middle"][2] - ball["size"][2] / 2 - surface) < 0.15 * ball["size"][2]
+    drawn = RENDER.exists()
+    return len(corners) == 4 and rests and drawn, f"legs at {len(corners)} corners, ball rests on top: {rests}, picture: {drawn}"
+
+
+ORBIT = DESKTOP / "scuba-test-orbit.mp4"
+
+
+def orbit_check(_):
+    """A real video where something red stays in view and what's seen of it changes as the camera goes round."""
+    if not ORBIT.exists():
+        return False, "no video saved"
+    long = float(subprocess.run(["ffprobe", "-v", "error", "-show_entries", "format=duration", "-of", "csv=p=0", str(ORBIT)],
+                                capture_output=True, text=True).stdout.strip() or 0)
+    raw = subprocess.run(["ffmpeg", "-v", "error", "-i", str(ORBIT), "-vf", f"fps={4 / max(long, 0.1)},scale=64:36", "-f", "rawvideo", "-pix_fmt", "rgb24", "-"],
+                         capture_output=True).stdout
+    looks = [raw[i:i + 6912] for i in range(0, len(raw) - 6911, 6912)]
+    red = [sum(1 for i in range(0, 6912, 3) if p[i] > 60 and p[i] > 1.7 * p[i + 1] and p[i] > 1.7 * p[i + 2]) for p in looks]
+    changed = [sum(abs(a - b) for a, b in zip(p, looks[0])) / 6912 for p in looks[1:]]
+    ok = 1.5 <= long <= 2.6 and len(looks) >= 3 and min(red) > 20 and min(changed) > 3
+    return ok, f"{long:.1f}s, red spots {red}, change {[round(c, 1) for c in changed]}"
+
+
 HARD = [
     Job("crit", f"Move the {CRIT} in the Calendar app to the day after, same time.", crit_check, 1, setup=crit_setup, cleanup=crit_clean, apps=("Calendar",)),
     Job("about", f"What's the {CRIT} in my calendar about?", lambda a: ("poster" in a.lower(), a[:100]), 2, setup=crit_setup, cleanup=crit_clean, apps=("Calendar",)),
@@ -791,12 +972,30 @@ HARD = [
         reply_check(r"\.(mp4|mov)"), 2, setup=leah_setup, cleanup=leah_clean, apps=("Mail",)),
     Job("shader", "In the shader file that's open in Xcode, make the ball red and blue, and show four of them in a 2 by 2 grid. Save it.",
         shader_check, 2, setup=shader_setup, cleanup=shader_clean, apps=("Xcode",)),
+    page_job("order", "Put the reading list that's open in Chrome in order of price, cheapest at the top.",
+             lambda r: r == {"order": ["The Long Run", "Tides", "Bread", "Salt", "Small Hours", "Night Garden"]}, 2),
+    Job("inbox", "Which email in the inbox that's open in Chrome do I need to deal with first, and why?",
+        lambda a: ("dana" in a.lower() and re.search(r"5 ?pm|deposit", a, re.I) is not None, a[:160]), 3,
+        setup=lambda: page_setup("inbox"), cleanup=page_clean),
+    Job("bug", "The project that's open in Xcode has failing tests. Fix the code so they pass. Don't change the tests.",
+        bug_check, 3, setup=bug_setup, cleanup=bug_clean, apps=("Xcode",)),
+    Job("deck", "Make a three-slide PowerPoint about drinking more water: a title slide, a slide with three reasons, and a slide with a table of "
+        f"glasses a day: Mon 4, Tue 6, Wed 8. Save it as {DECK.name} on the Desktop.",
+        deck_check, 4, setup=lambda: remove(DECK), cleanup=lambda: remove(DECK), apps=("Microsoft PowerPoint",)),
+    Job("game", f"Write a noughts and crosses game for two players as one web page. Save it as {GAME.name} on the Desktop and open it in Chrome.",
+        game_check, 3, setup=lambda: (remove(GAME), chrome_setup()), cleanup=lambda: (chrome_clean(), remove(GAME)), apps=("TextEdit",)),
+    page_job("jigsaw", "Finish the jigsaw that's open in Chrome. Dropping a piece on another swaps them.",
+             lambda r: r == {"places": list(range(9))}, 3),
     Job("snowman", f"Open Blender and make a snowman: three balls stacked up, biggest at the bottom, with a cone for a nose. Save it as {MODEL.name} on the Desktop.",
         snowman_check, 8, setup=model_clean, cleanup=model_clean, apps=("Blender",)),
     Job("spin", f"In Blender, make the cube spin one full turn around its vertical axis over 120 frames, and end the animation there. Save it as {MODEL.name} on the Desktop.",
         spin_check, 6, setup=model_clean, cleanup=model_clean, apps=("Blender",)),
     Job("render", f"In Blender, make a shiny gold monkey head on its own, then render a picture of it to {RENDER.name} on the Desktop, and save the file as {MODEL.name} there too.",
         render_check, 10, setup=model_clean, cleanup=model_clean, apps=("Blender",)),
+    Job("table", f"In Blender, make a table with four legs and a glass ball sitting on it, light it nicely, render a picture to {RENDER.name} on the Desktop, "
+        f"and save the file as {MODEL.name} there too.", table_check, 12, setup=model_clean, cleanup=model_clean, apps=("Blender",)),
+    Job("orbit", f"In Blender, put a red monkey head on a grey floor and make a 2-second video of the camera going all the way around it. Save it as {ORBIT.name} on the Desktop.",
+        orbit_check, 12, setup=lambda: (model_clean(), remove(ORBIT)), cleanup=lambda: (model_clean(), remove(ORBIT)), apps=("Blender",)),
 ]
 
 JOBS = [

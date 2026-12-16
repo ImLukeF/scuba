@@ -34,7 +34,8 @@
 <body>
 <main id="main"></main>
 <script>
-// Jobs that can only be done through the page: a form, a shop, a board, settings and a drawn seat map.
+// Jobs that can only be done through the page: a form, a shop, a board, settings, a drawn seat map, a list to put in
+// order, a jigsaw and an inbox.
 // Each posts what was done to /result, with whether it came from real input rather than page scripting.
 const main = document.getElementById("main");
 const find = (selector) => main.querySelector(selector);
@@ -165,6 +166,92 @@ const pages = {
       draw();
     });
     find("#confirm").addEventListener("click", (event) => finish(event, { seats: [...chosen].sort() }));
+  },
+  order() {
+    const books = [["Salt", 24], ["The Long Run", 9], ["Night Garden", 31], ["Bread", 18], ["Tides", 12], ["Small Hours", 27]];
+    main.innerHTML = `<h1>Reading list</h1><div class="card">${books.map(([name, price]) =>
+      `<div class="task" data-name="${name}" style="border:1px solid #d2d2d7">${name}<strong style="float:right">$${price}</strong></div>`).join("")}</div>`;
+    const list = find(".card");
+    main.addEventListener("pointerdown", (down) => {
+      const row = down.target.closest(".task");
+      if (!row) return;
+      const move = (event) => { row.style.transform = `translateY(${event.clientY - down.clientY}px)`; };
+      addEventListener("pointermove", move);
+      addEventListener("pointerup", (event) => {
+        removeEventListener("pointermove", move);
+        row.style.transform = "";
+        const below = [...list.children].find((other) => other !== row && event.clientY < other.getBoundingClientRect().top + other.offsetHeight / 2);
+        list.insertBefore(row, below || null);
+        finish(event, { order: [...list.children].map((r) => r.dataset.name) });
+      }, { once: true });
+    });
+  },
+
+  jigsaw() {
+    // Swapping pieces: drop one on another and they trade places.
+    const size = 170, places = [4, 0, 7, 2, 8, 3, 1, 6, 5];
+    main.innerHTML = `<h1>Put the picture back together</h1><div class="card"><canvas width="1020" height="1020" style="width:510px;height:510px;cursor:grab"></canvas></div>`;
+    const canvas = find("canvas"), pen = canvas.getContext("2d"), art = document.createElement("canvas");
+    art.width = art.height = 1020;
+    const paint = art.getContext("2d");
+    paint.scale(2, 2);
+    const shape = (colour, ...points) => { paint.fillStyle = colour; paint.beginPath(); points.forEach(([x, y]) => paint.lineTo(x, y)); paint.fill(); };
+    const ball = (colour, x, y, r) => { paint.fillStyle = colour; paint.beginPath(); paint.arc(x, y, r, 0, 7); paint.fill(); };
+    shape("#9fd3f5", [0, 0], [510, 0], [510, 340], [0, 340]);
+    shape("#6bb36b", [0, 300], [510, 270], [510, 510], [0, 510]);
+    ball("#ffd23f", 425, 85, 55);
+    ball("#ffffff", 90, 80, 30); ball("#ffffff", 130, 70, 38); ball("#ffffff", 172, 84, 28);
+    shape("#e9dcc3", [150, 230], [350, 230], [350, 420], [150, 420]);
+    shape("#b5443a", [125, 235], [250, 130], [375, 235]);
+    shape("#5a3d2b", [225, 330], [275, 330], [275, 420], [225, 420]);
+    shape("#7a5230", [430, 260], [450, 260], [450, 400], [430, 400]);
+    ball("#2f7d3a", 440, 240, 50);
+    shape("#c9b48a", [225, 420], [275, 420], [330, 510], [170, 510]);
+    let held = null;
+    const draw = () => {
+      pen.clearRect(0, 0, 1020, 1020);
+      const piece = (from, x, y) => {
+        pen.drawImage(art, (from % 3) * 340, Math.floor(from / 3) * 340, 340, 340, x * 2, y * 2, 340, 340);
+        pen.strokeStyle = "#fff"; pen.lineWidth = 4; pen.strokeRect(x * 2, y * 2, 340, 340);
+      };
+      places.forEach((from, at) => { if (at !== held?.at) piece(from, (at % 3) * size, Math.floor(at / 3) * size); });
+      if (held) piece(places[held.at], held.x - size / 2, held.y - size / 2);
+    };
+    const spot = (event) => {
+      const box = canvas.getBoundingClientRect(), x = event.clientX - box.left, y = event.clientY - box.top;
+      return { x, y, at: x < 0 || y < 0 || x >= 510 || y >= 510 ? null : Math.floor(y / size) * 3 + Math.floor(x / size) };
+    };
+    draw();
+    canvas.addEventListener("pointerdown", (down) => {
+      held = spot(down);
+      const move = (event) => { Object.assign(held, { x: spot(event).x, y: spot(event).y }); draw(); };
+      addEventListener("pointermove", move);
+      addEventListener("pointerup", (event) => {
+        removeEventListener("pointermove", move);
+        const { at } = spot(event);
+        if (at !== null) [places[at], places[held.at]] = [places[held.at], places[at]];
+        held = null;
+        draw();
+        finish(event, { places });
+      }, { once: true });
+    });
+  },
+
+  inbox() {
+    const mail = [
+      ["Northside Outlet", "LAST CHANCE: 50% off ends tonight", "Everything must go. Shop now before midnight."],
+      ["Fit Club", "URGENT: your profile needs a photo", "Members with a photo get more out of the app. Add yours any time."],
+      ["Mum", "Sunday", "Lunch at ours on Sunday, about one. Bring the kids' drawings."],
+      ["Dana Reyes", "Quick one", "Hi! The other people are keen on the flat too. If your deposit isn't in by 5pm today the owner will give it to them. Can you send it through?"],
+      ["Omar Bell", "Slides", "No rush on these, the meeting moved to next Thursday."],
+      ["Council", "Your parking permit", "Your permit renews by itself on 3 March. You don't need to do anything."],
+    ];
+    main.innerHTML = `<h1>Inbox</h1><div class="card">${mail.map(([from, title], i) =>
+      `<p class="mail" data-i="${i}" style="cursor:pointer;margin:0;padding:14px 4px;border-bottom:1px solid #e8e8ed"><strong>${from}</strong> &nbsp; ${title}</p>`).join("")}</div><div id="open" class="card" style="margin-top:16px;min-height:90px">Choose an email to read it.</div>`;
+    main.addEventListener("click", (event) => {
+      const row = event.target.closest(".mail");
+      if (row) find("#open").textContent = mail[row.dataset.i][2];
+    });
   },
 };
 
