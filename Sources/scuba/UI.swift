@@ -245,6 +245,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     _ = startHotkey()
     makeMenu()
     server.start(model: model)
+    model.warmUp()
     if !AXIsProcessTrusted() || !CGPreflightScreenCaptureAccess() { askPermissions() }
   }
 

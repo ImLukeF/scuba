@@ -112,7 +112,7 @@ struct SessionTests {
     #expect(session.seen == ["first", "second", "third", "fourth"])
     #expect(sessions == 1 && session.peak == 1)
     model.escape()
-    #expect(model.phase == .idle && !speech.active && session.stopped)
+    #expect(model.phase == .idle && !speech.active && !session.stopped)
   }
 
   @Test func selectionSurvivesQueuedAndLaterCommandsUntilStopped() async throws {
@@ -144,7 +144,7 @@ struct SessionTests {
     speech.say("late callback")
     try await settle(model)
     #expect(!session.seen.contains("second") && !session.seen.contains("late callback"))
-    #expect(model.pending.isEmpty && session.stopped && !speech.active)
+    #expect(model.pending.isEmpty && !session.stopped && !speech.active)
     #expect(model.status == "Stopped")
     model.shutdown()
   }
@@ -167,7 +167,7 @@ struct SessionTests {
     model.shutdown()
   }
 
-  @Test func silenceClosesSessionAfterWork() async throws {
+  @Test func silenceHidesThePillButKeepsTheEngineWarm() async throws {
     let speech = SpeechStub()
     let session = SessionStub()
     let model = Model(listener: speech, idleSeconds: 0.08) { _ in session }
@@ -177,7 +177,33 @@ struct SessionTests {
     try await settle(model)
     #expect(model.listening)
     try await Task.sleep(for: .milliseconds(200))
-    #expect(model.phase == .idle && session.stopped && !speech.active)
+    #expect(model.phase == .idle && !session.stopped && !speech.active)
+    model.hotkey()
+    speech.say("again")
+    try await settle(model)
+    #expect(session.seen == ["hello", "again"])
+    model.shutdown()
+  }
+
+  @Test func aQuietSpellStartsAFreshConversation() async throws {
+    let speech = SpeechStub()
+    var made: [SessionStub] = []
+    let model = Model(listener: speech, idleSeconds: 0.05, freshSeconds: 0.1) { _ in
+      let next = SessionStub()
+      made.append(next)
+      return next
+    }
+    model.warmUp()
+    model.open(listening: false)
+    model.submit("first")
+    try await settle(model)
+    try await Task.sleep(for: .milliseconds(400))
+    #expect(made.count == 2 && made[0].stopped && !made[1].stopped)
+    model.open(listening: false)
+    model.submit("second")
+    try await settle(model)
+    #expect(made[0].seen == ["first"] && made[1].seen == ["second"])
+    model.shutdown()
   }
 
   @Test func oneShotAndTypingNeverReopenMicrophone() async throws {
@@ -189,7 +215,7 @@ struct SessionTests {
       model.open(listening: voice)
       if voice { speech.say("once") } else { model.submit("once") }
       try await settle(model)
-      #expect(model.phase == .done && !speech.active && session.stopped)
+      #expect(model.phase == .done && !speech.active && !session.stopped)
       #expect(session.seen == ["once"])
       model.shutdown()
     }
