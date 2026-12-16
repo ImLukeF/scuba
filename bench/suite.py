@@ -33,6 +33,11 @@ def osa(script):
     return done.stdout.strip()
 
 
+def osa_js(script):
+    done = subprocess.run(["osascript", "-l", "JavaScript", "-e", script], capture_output=True, text=True, timeout=60)
+    return done.stdout.strip()
+
+
 def running(app):
     return subprocess.run(["pgrep", "-xq", app]).returncode == 0
 
@@ -177,11 +182,35 @@ def needle_setup():
 
 
 def free_space_check(answer):
+    """Right if it gives either figure macOS shows: free now, or available counting space it can clear."""
     stats = os.statvfs(str(HOME))
-    gigabytes = stats.f_bavail * stats.f_frsize / 1e9
+    free = stats.f_bavail * stats.f_frsize / 1e9
+    available = osa_js('ObjC.import("Foundation"); var v = Ref(); $.NSURL.fileURLWithPath("/Users")'
+                       '.getResourceValueForKeyError(v, $.NSURLVolumeAvailableCapacityForImportantUsageKey, null);'
+                       'ObjC.unwrap(v[0]) / 1e9')
+    figures = [free] + ([float(available)] if available else [])
     said = [n * (1000 if re.search(r"\d\s*TB", answer) else 1) for n in numbers_in(answer)]
-    ok = any(abs(n - gigabytes) <= max(0.25 * gigabytes, 5) for n in said)
-    return ok, f"about {gigabytes:.0f} GB free; said {answer[:80]!r}"
+    ok = any(abs(n - g) <= max(0.1 * g, 5) for n in said for g in figures)
+    return ok, f"{free:.0f} GB free, {figures[-1]:.0f} GB available; said {answer[:80]!r}"
+
+
+# A different place each run, so a page left open by the last run can't answer it.
+PLACES = [("Tasmania", 500_000, 650_000), ("the Northern Territory", 220_000, 290_000),
+          ("the Australian Capital Territory", 430_000, 520_000), ("South Australia", 1_700_000, 2_000_000)]
+place = {"index": -1}
+
+
+def lookup_setup():
+    place["index"] = (place["index"] + 1) % len(PLACES)
+
+
+def lookup_request():
+    return f"Look up the population of {PLACES[max(place['index'], 0)][0]} on the web and tell me the number."
+
+
+def lookup_check(answer):
+    _, low, high = PLACES[place["index"]]
+    return any(low <= n <= high for n in numbers_in(answer)), answer[:80]
 
 
 appearance = {}
@@ -246,8 +275,7 @@ JOBS = [
         lambda _: (PNG.exists(), "png"), 2, setup=pdf_setup, cleanup=lambda: remove(PDF, PNG), apps=("Preview",)),
     Job("sum", "Use Calculator to work out 1234 times 5678 and tell me the answer.",
         lambda answer: (7006652 in numbers_in(answer), answer[:60]), 2, apps=("Calculator",)),
-    Job("lookup", "Look up the population of Tasmania on the web and tell me the number.",
-        lambda answer: (any(500_000 <= n <= 650_000 for n in numbers_in(answer)), answer[:80]), 2),
+    Job("lookup", lookup_request, lookup_check, 2, setup=lookup_setup),
     Job("find", "Find the file called scuba-needle.txt somewhere in my Documents folder and tell me the code word in it.",
         lambda answer: ("periwinkle-42" in answer.lower(), answer[:80]), 2,
         setup=needle_setup, cleanup=lambda: remove(HOME / "Documents" / "scuba-test")),
@@ -280,10 +308,10 @@ def run_human(request):
 
 
 def one(job, engine, human):
-    request = job.request() if callable(job.request) else job.request
     open_before = {app: running(app) for app in job.apps}
     if job.setup:
         job.setup()
+    request = job.request() if callable(job.request) else job.request
     time.sleep(0.5)
     looks, took = None, 0.0
     try:

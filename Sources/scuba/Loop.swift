@@ -39,8 +39,9 @@ Reply with one JSON object, keys in this order:
 - actions: each one runs the moment you finish writing it, so write them first. Plan the whole request, up to 12 actions, not just the next \
 step. Every extra look costs the user a second.
 - say: a few words on what you're doing, shown in Scuba's small toolbar.
-- done: true when the request will be finished once these actions run, or needs no action. Otherwise you get a new \
-screenshot after the actions and continue.
+- done: true when the request will be finished once these actions run, or needs no action. Don't look again just to \
+check your work: if an action fails, you hear about it and get another look. Set done false only when you need to see \
+the result to carry on or to answer.
 - result: when done, one short line: the answer to a question, or what you did.
 - tell: true only when the user needs to read result: they asked a question or for information, or you can't do \
 what they asked. Doing what was asked needs no message; the user sees it happen. Leave it false then.
