@@ -34,6 +34,18 @@ struct ScreenCardsTests {
     #expect(board.describe().isEmpty)
   }
 
+  @Test func notesComeBackAfterRestart() throws {
+    let file = FileManager.default.temporaryDirectory.appendingPathComponent("scuba-notes-\(UUID().uuidString).json")
+    defer { try? FileManager.default.removeItem(at: file) }
+    let water = ScreenCard(text: "Water", point: CGPoint(x: 10, y: 10))
+    _ = NoteBoard(file: file).change(adding: [water], removing: [])
+    let reopened = NoteBoard(file: file)
+    #expect(reopened.cards == [water])
+    let gym = ScreenCard(text: "Gym", point: CGPoint(x: 50, y: 50))
+    #expect(reopened.change(adding: [gym], removing: ["n1"]) == [gym])
+    #expect(reopened.describe().contains(#"n2 "Gym""#))
+  }
+
   @Test func ignoreInvalidCoordinates() throws {
     let decision = try parseDecision(#"{"notes":[{"text":"bad","x":-1,"y":7},{"text":"bad","x":27,"y":721},{"text":"  ","x":30,"y":7},{"text":"valid","x":200,"y":50}]}"#)
     let cards = ScreenCard.resolve(decision.notes, screen: shot, region: nil)

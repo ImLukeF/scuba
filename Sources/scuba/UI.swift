@@ -35,7 +35,7 @@ final class OverlayWindow {
   let panel: KeyPanel
   let model: Model
   private var screen: NSScreen?
-  private var cards: [ScreenCard] = []
+  private var cards = NoteBoard.shared.cards
   private var annotations: [ScreenCardPanel] = []
 
   init(model: Model) {

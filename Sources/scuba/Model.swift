@@ -19,7 +19,7 @@ final class Model: ObservableObject {
   var show: (() -> Void)?
   var hide: (() -> Void)?
   var renderCards: (([ScreenCard]) -> Void)?
-  private var placedCards: [ScreenCard] = [] {
+  private var placedCards = NoteBoard.shared.cards {
     didSet { if oldValue != placedCards { renderCards?(placedCards) } }
   }
   private let listener: VoiceInput

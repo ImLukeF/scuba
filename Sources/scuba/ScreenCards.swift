@@ -1,7 +1,7 @@
 import AppKit
 
 /// An annotation in global, top-left-origin display points, tied to the frame the engine saw.
-struct ScreenCard: Equatable {
+struct ScreenCard: Equatable, Codable {
   let text: String
   let point: CGPoint
 
@@ -55,31 +55,45 @@ struct ScreenCard: Equatable {
   }
 }
 
-/// The notes Scuba has put on screen. They stay until you ask for them to go, whatever else Scuba does.
+/// The notes Scuba has put on screen. They stay until you ask for them to go, whatever else Scuba does,
+/// and are saved so they come back after Scuba quits.
 final class NoteBoard {
-  static let shared = NoteBoard()
+  static let shared = NoteBoard(file: Config.folder.appendingPathComponent("notes.json"))
+
+  private struct Note: Codable { let id: String; let card: ScreenCard }
+  private struct Saved: Codable { var notes: [Note] = []; var next = 1 }
+
   private let lock = NSLock()
-  private var notes: [(id: String, card: ScreenCard)] = []
-  private var next = 1
+  private let file: URL?
+  private var saved = Saved()
+
+  init(file: URL? = nil) {
+    self.file = file
+    if let file, let data = try? Data(contentsOf: file),
+       let loaded = try? JSONDecoder().decode(Saved.self, from: data) { saved = loaded }
+  }
+
+  var cards: [ScreenCard] { lock.withLock { saved.notes.map(\.card) } }
 
   /// Adds and removes notes (ids, or "all") and returns every note left on screen.
   func change(adding cards: [ScreenCard], removing ids: [String]) -> [ScreenCard] {
     lock.withLock {
-      if ids.contains(where: { $0.lowercased() == "all" }) { notes.removeAll() }
-      else { notes.removeAll { ids.contains($0.id) } }
+      if ids.contains(where: { $0.lowercased() == "all" }) { saved.notes.removeAll() }
+      else { saved.notes.removeAll { ids.contains($0.id) } }
       for card in cards {
-        notes.append(("n\(next)", card))
-        next += 1
+        saved.notes.append(Note(id: "n\(saved.next)", card: card))
+        saved.next += 1
       }
-      return notes.map(\.card)
+      if let file, let data = try? JSONEncoder().encode(saved) { try? data.write(to: file, options: .atomic) }
+      return saved.notes.map(\.card)
     }
   }
 
   /// The notes, for the engine, so it can remove the ones you name.
   func describe() -> String {
     lock.withLock {
-      notes.isEmpty ? "" : "\nNotes you've put on screen (hidden from the screenshot): "
-        + notes.map { "\($0.id) \"\($0.card.text)\"" }.joined(separator: "; ")
+      saved.notes.isEmpty ? "" : "\nNotes you've put on screen (hidden from the screenshot): "
+        + saved.notes.map { "\($0.id) \"\($0.card.text)\"" }.joined(separator: "; ")
     }
   }
 }
