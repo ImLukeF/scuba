@@ -66,7 +66,7 @@ End every reply with one of these:
 look — you need to see what happened to carry on or to answer; you get a new screenshot once the screen has settled, \
 so don't wait first
 done — the request is finished once these commands run. Nothing more to say: the user sees it happen. Never look just \
-to check your work: if a command fails or a click changes nothing, you hear about it and get another look.
+to check your work: you're shown the screen once more afterwards anyway, and told if a command failed.
 answer Melbourne, 21° — done, and the user needs to read this: the answer to their question, or why you can't do what \
 they asked. One short line.
 
@@ -279,6 +279,11 @@ func stepPrompt(_ task: String, step: Int, screen: [String: Any], region: Region
     : session.context + "Request: \(task)\n\n" + (trace.isEmpty ? "" : "Steps so far:\n\(trace.joined(separator: "\n"))\n\n") + seen)
 }
 
+/// Goes with the last look, once the engine has said it's finished.
+private let checkWork = "You said that finishes it. This is the screen now. Reply done, and nothing else, only if you can "
+  + "see here what they asked for. If you can't, go and look where it would be before you do any of it again: it may have "
+  + "worked out of sight. Put right what didn't work, or if one more try doesn't, answer with what didn't happen"
+
 /// Runs a task until the engine says it's done, you take over, three steps fail in a row, or time runs out.
 /// `exclude` lists Scuba's own windows, so they're left out of the picture.
 /// `head` is a first step drafted while you were still talking; it's used in place of asking again.
@@ -307,7 +312,9 @@ private func runSteps(
   let brain = session.brain
   var trace: [String] = []
   var failures = 0
-  var doubted = false
+  /// What the user hears once the AI has seen that its last commands worked.
+  var claim = Ending.done
+  var checks = 0
   var pulse: Pulse?
   let settled = { await Task.detached { Pulse.current?.settle() ?? true }.value }
   defer {
@@ -400,6 +407,7 @@ private func runSteps(
 
     let failed = runner.failure.map { (reader.actions[$0.index]["command"] as? Int ?? 0, $0.message) }
     let ran = reader.commands.prefix(failed?.0 ?? reader.commands.count)
+    var check = ""
     var line = "\(step). " + (ran.isEmpty ? "Nothing ran" : "Ran " + ran.joined(separator: " · "))
     if let (index, message) = failed {
       line += ". Then \"\(reader.commands[index])\" failed, and nothing after it ran: \(message)"
@@ -409,18 +417,21 @@ private func runSteps(
     } else {
       failures = 0
       var reacted = true
-      if !reader.actions.isEmpty, reader.ending == .look || runner.shows { reacted = await settled() }
-      let missed = !reacted && runner.shows
-      if missed { line += ". The screen didn't change after the last one, so it may not have worked" }
-      // Done means done, unless the last click did nothing or there are watched frames still to see.
-      if let ending = reader.ending, ending != .look, !Watched.shared.waiting, !missed || doubted {
-        if case .answer(let text) = ending { return Outcome(ok: true, result: text, steps: step, seconds: seconds()) }
-        return Outcome(ok: true, result: "Done.", steps: step, seconds: seconds(), isAnswer: false)
+      if !reader.actions.isEmpty { reacted = await settled() }
+      if !reacted && runner.shows { line += ". The screen didn't change after the last one, so it may not have worked" }
+      if let ending = reader.ending, ending != .look, !Watched.shared.waiting {
+        // "done" is written before its commands have finished, so it only counts once the AI has seen the result.
+        if ending != .done || !reader.actions.isEmpty { claim = ending }
+        var outcome = Outcome(ok: true, result: "Done.", steps: step, seconds: seconds(), isAnswer: false)
+        if case .answer(let text) = claim { outcome = Outcome(ok: true, result: text, steps: step, seconds: seconds()) }
+        if reader.actions.isEmpty || checks == 2 { return outcome }
+        checks += 1
+        check = ". \(checkWork)"
+        status("Checking")
       }
-      if missed { doubted = true }
     }
     clock.note("step \(line)")
-    trace.append(line)
+    trace.append(line + check)
   }
   return Outcome(ok: false, result: "Stopped after \(trace.count) steps without finishing.", steps: trace.count, seconds: seconds())
 }
