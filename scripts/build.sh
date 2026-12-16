@@ -34,7 +34,6 @@ cat > "$app/Contents/Info.plist" <<PLIST
   <key>LSUIElement</key><true/>
   <key>NSMicrophoneUsageDescription</key><string>Scuba listens when you press Control+Space, so you can ask out loud.</string>
   <key>NSSpeechRecognitionUsageDescription</key><string>Scuba turns what you say into words on this Mac.</string>
-  <key>NSAppleEventsUsageDescription</key><string>Scuba works your apps when you ask it to.</string>
 </dict>
 </plist>
 PLIST

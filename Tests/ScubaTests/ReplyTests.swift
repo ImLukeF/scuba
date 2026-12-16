@@ -29,11 +29,11 @@ struct ReplyTests {
 
   @Test func bracesInsideTextAndNestedValuesDontConfuseIt() {
     var reader = ReplyReader()
-    reader.add(#"{"say":"a } ] { [","actions":[{"type":"type","text":"if (x) { y[0] }"},{"type":"applescript","script":"say \"}\""}],"cards":[{"text":"x","x":1,"y":2}]}"#)
+    reader.add(#"{"say":"a } ] { [","actions":[{"type":"type","text":"if (x) { y[0] }"},{"type":"type","text":"say \"}\""}],"cards":[{"text":"x","x":1,"y":2}]}"#)
     #expect(reader.say == "a } ] { [")
     #expect(reader.actions.count == 2)
     #expect(reader.actions[0]["text"] as? String == "if (x) { y[0] }")
-    #expect(reader.actions[1]["script"] as? String == #"say "}""#)
+    #expect(reader.actions[1]["text"] as? String == #"say "}""#)
   }
 
   @Test func onlyTheActionsListCounts() {

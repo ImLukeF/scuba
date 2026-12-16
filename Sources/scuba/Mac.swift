@@ -1334,29 +1334,6 @@ func point(_ args: [String: Any], _ xKey: String, _ yKey: String) throws -> CGPo
   return try toScreen(x, y)
 }
 
-func runAppleScript(_ script: String) throws -> String {
-  let process = Process()
-  process.executableURL = URL(fileURLWithPath: "/usr/bin/osascript")
-  process.arguments = ["-e", script]
-  let out = Pipe()
-  let err = Pipe()
-  process.standardOutput = out
-  process.standardError = err
-  try process.run()
-  let deadline = Date().addingTimeInterval(20)
-  while process.isRunning && Date() < deadline { usleep(20_000) }
-  if process.isRunning {
-    process.terminate()
-    throw fail("The AppleScript took longer than 20 seconds.")
-  }
-  let text = String(data: out.fileHandleForReading.readDataToEndOfFile(), encoding: .utf8) ?? ""
-  if process.terminationStatus != 0 {
-    let problem = String(data: err.fileHandleForReading.readDataToEndOfFile(), encoding: .utf8) ?? ""
-    throw fail(problem.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "The AppleScript failed." : problem.trimmingCharacters(in: .whitespacesAndNewlines))
-  }
-  return String(text.trimmingCharacters(in: .whitespacesAndNewlines).prefix(4000))
-}
-
 func guiStep(_ action: [String: Any], showHud: Bool) throws -> [String: Any] {
   let type = action["type"] as? String ?? ""
   let button = (action["button"] as? String) ?? "left"
@@ -1406,8 +1383,6 @@ func guiStep(_ action: [String: Any], showHud: Bool) throws -> [String: Any] {
     return ["done": "dragged"]
   case "open":
     return ["done": try openThing(action["target"] as? String ?? "", with: action["app"] as? String)]
-  case "applescript":
-    return ["output": try runAppleScript(action["script"] as? String ?? "")]
   case "click_text":
     return ["done": try clickText(action, hud: wantsHud)]
   case "wait_for":

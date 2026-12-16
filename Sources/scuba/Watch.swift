@@ -190,6 +190,8 @@ final class Watched: @unchecked Sendable {
     lock.withLock { sheet = made.map { ($0, frames.count) } }
   }
 
+  var waiting: Bool { lock.withLock { sheet != nil } }
+
   /// Takes the waiting picture, if there is one.
   func take() -> (jpeg: Data, count: Int)? {
     lock.withLock {
