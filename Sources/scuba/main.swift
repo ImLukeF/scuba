@@ -3,7 +3,7 @@
 import AppKit
 
 let usage = """
-Scuba: a quiet helper that reads your Mac's screen and works its apps. Tap Right Option to ask.
+Scuba: a quiet helper that reads your Mac's screen and works its apps. Press Control+Space to ask.
 
   scuba do "<request>" [--engine gemini|claude|codex|agy] [--app <App>] [--region x,y,w,h]
         Do something, or answer a question about the screen. Prints what it's doing, then the result.

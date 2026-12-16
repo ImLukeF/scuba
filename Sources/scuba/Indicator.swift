@@ -16,7 +16,7 @@ struct Overlay: View {
         }
         .buttonStyle(.plain)
         .accessibilityLabel(model.phase == .listening ? "Finish speaking" : "Ask Scuba")
-        .help(model.phase == .listening ? "Finish speaking" : "Ask Scuba · Right Option")
+        .help(model.phase == .listening ? "Finish speaking" : "Ask Scuba · Control+Space")
         .contextMenu {
           Button("Type a request") { model.open(listening: false) }
           Button("Select part of the screen") { model.pickRegion() }

@@ -1,6 +1,6 @@
 # Scuba
 
-A quiet helper for your Mac. Tap **Right Option**, say what you want, and Scuba reads the screen and works your apps.
+A quiet helper for your Mac. Press **Control+Space**, say what you want, and Scuba reads the screen and works your apps.
 It doesn't talk back. It shows what it's doing beside a small indicator at the top of the screen.
 
 - **Ask or tell.** "What does this error mean?" "Start a new note called Gym."

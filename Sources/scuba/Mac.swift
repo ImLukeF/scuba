@@ -1,5 +1,5 @@
 // Scuba's eyes and hands on the Mac: reads the screen (a picture plus the front window's controls, each with a ref
-// like e12), clicks, types and presses keys, and watches for the hotkey (tap Right Option) and for you taking over
+// like e12), clicks, types and presses keys, and watches for the hotkey (Control+Space) and for you taking over
 // (Escape twice, or moving the mouse while it acts). Started life as Parley's Jarvis helper.
 import AppKit
 import ApplicationServices
@@ -1568,7 +1568,7 @@ func requestPermission(_ kind: String) -> [String: Any] {
   return permissions()
 }
 
-// MARK: - Right Option tap + Human takeover detection
+// MARK: - Control+Space hotkey + Human takeover detection
 
 var hotkeyTap: CFMachPort?
 var hotkeyMonitor: Any?
@@ -1579,11 +1579,10 @@ var takeoverTripped = false
 var takeoverTrippedAt: TimeInterval = 0
 var lastEscapeAt: TimeInterval = 0
 var lastPhysicalMouse: CGPoint?
-var optionDownAt: TimeInterval?
-var optionSpoiled = false
-let rightOption: Int64 = 61
+var swallowingSpace = false
+let spaceKey: Int64 = 49
 let escapeKey: Int64 = 53
-let otherModifiers: CGEventFlags = [.maskCommand, .maskShift, .maskControl, .maskSecondaryFn]
+let otherModifiers: CGEventFlags = [.maskCommand, .maskShift, .maskAlternate, .maskSecondaryFn]
 
 func isTakeoverTripped() -> Bool {
   stateLock.lock()
@@ -1665,23 +1664,10 @@ func handlePhysicalInput(type: CGEventType, keyCode: Int64, location: CGPoint) {
   }
 }
 
-func noteFlags(keyCode: Int64, flags: CGEventFlags) {
-  guard hotkeyWanted else { return }
-  let now = ProcessInfo.processInfo.systemUptime
-  if keyCode == rightOption {
-    if flags.contains(.maskAlternate) {
-      optionDownAt = now
-      optionSpoiled = !flags.intersection(otherModifiers).isEmpty
-    } else {
-      if let started = optionDownAt, !optionSpoiled, now - started < 0.4 { emit(["event": "hotkey", "key": "right_option"]) }
-      optionDownAt = nil
-    }
-  } else if optionDownAt != nil {
-    optionSpoiled = true
-  }
+/// Whether this key press is Control+Space with no other modifier.
+func isHotkey(keyCode: Int64, flags: CGEventFlags) -> Bool {
+  keyCode == spaceKey && flags.contains(.maskControl) && flags.intersection(otherModifiers).isEmpty
 }
-
-func noteOther() { if optionDownAt != nil { optionSpoiled = true } }
 
 func ensureInputTap() -> [String: Any] {
   if let tap = hotkeyTap {
@@ -1689,11 +1675,12 @@ func ensureInputTap() -> [String: Any] {
     return ["mode": "eventTap"]
   }
   if hotkeyMonitor != nil { return ["mode": "monitor"] }
-  let mask: CGEventMask = (1 << CGEventType.flagsChanged.rawValue) | (1 << CGEventType.keyDown.rawValue)
+  let mask: CGEventMask = (1 << CGEventType.keyDown.rawValue) | (1 << CGEventType.keyUp.rawValue)
     | (1 << CGEventType.mouseMoved.rawValue)
     | (1 << CGEventType.leftMouseDown.rawValue) | (1 << CGEventType.rightMouseDown.rawValue) | (1 << CGEventType.otherMouseDown.rawValue)
   let tap: CFMachPort? = onMain {
-    CGEvent.tapCreate(tap: .cgSessionEventTap, place: .headInsertEventTap, options: .listenOnly, eventsOfInterest: mask,
+    // An active tap, so Control+Space reaches Scuba alone and nothing else (like the input source switcher) reacts.
+    CGEvent.tapCreate(tap: .cgSessionEventTap, place: .headInsertEventTap, options: .defaultTap, eventsOfInterest: mask,
       callback: { _, type, event, _ in
         if type == .tapDisabledByTimeout || type == .tapDisabledByUserInput {
           if let tap = hotkeyTap { CGEvent.tapEnable(tap: tap, enable: true) }
@@ -1703,19 +1690,24 @@ func ensureInputTap() -> [String: Any] {
         if event.getIntegerValueField(.eventSourceUserData) == syntheticEventTag {
           return Unmanaged.passUnretained(event)
         }
+        let keyCode = event.getIntegerValueField(.keyboardEventKeycode)
         switch type {
-        case .flagsChanged:
-          noteFlags(keyCode: event.getIntegerValueField(.keyboardEventKeycode), flags: event.flags)
         case .keyDown:
-          noteOther()
-          handlePhysicalInput(type: type, keyCode: event.getIntegerValueField(.keyboardEventKeycode), location: event.location)
-        case .mouseMoved:
-          handlePhysicalInput(type: type, keyCode: 0, location: event.location)
-        case .leftMouseDown, .rightMouseDown, .otherMouseDown:
-          noteOther()
+          if hotkeyWanted && isHotkey(keyCode: keyCode, flags: event.flags) {
+            swallowingSpace = true
+            if event.getIntegerValueField(.keyboardEventAutorepeat) == 0 { emit(["event": "hotkey", "key": "control_space"]) }
+            return nil
+          }
+          handlePhysicalInput(type: type, keyCode: keyCode, location: event.location)
+        case .keyUp:
+          if keyCode == spaceKey && swallowingSpace {
+            swallowingSpace = false
+            return nil
+          }
+        case .mouseMoved, .leftMouseDown, .rightMouseDown, .otherMouseDown:
           handlePhysicalInput(type: type, keyCode: 0, location: event.location)
         default:
-          noteOther()
+          break
         }
         return Unmanaged.passUnretained(event)
       }, userInfo: nil)
@@ -1732,17 +1724,18 @@ func ensureInputTap() -> [String: Any] {
   // Without Input Monitoring, a global monitor works with Accessibility alone.
   guard AXIsProcessTrusted() else { return ["mode": "none", "error": "Allow Scuba in Input Monitoring or Accessibility for hotkeys and takeover."] }
   hotkeyMonitor = onMain {
-    NSEvent.addGlobalMonitorForEvents(matching: [.flagsChanged, .keyDown, .mouseMoved, .leftMouseDown, .rightMouseDown]) { event in
+    NSEvent.addGlobalMonitorForEvents(matching: [.keyDown, .mouseMoved, .leftMouseDown, .rightMouseDown]) { event in
       if event.cgEvent?.getIntegerValueField(.eventSourceUserData) == syntheticEventTag { return }
-      if event.type == .flagsChanged {
-        noteFlags(keyCode: Int64(event.keyCode), flags: CGEventFlags(rawValue: UInt64(event.modifierFlags.rawValue)))
-      } else if event.type == .keyDown {
-        noteOther()
+      if event.type == .keyDown {
+        let flags = CGEventFlags(rawValue: UInt64(event.modifierFlags.rawValue))
+        if hotkeyWanted && !event.isARepeat && isHotkey(keyCode: Int64(event.keyCode), flags: flags) {
+          emit(["event": "hotkey", "key": "control_space"])
+          return
+        }
         handlePhysicalInput(type: .keyDown, keyCode: Int64(event.keyCode), location: NSEvent.mouseLocation)
       } else if event.type == .mouseMoved {
         handlePhysicalInput(type: .mouseMoved, keyCode: 0, location: NSEvent.mouseLocation)
       } else {
-        noteOther()
         handlePhysicalInput(type: .leftMouseDown, keyCode: 0, location: NSEvent.mouseLocation)
       }
     }
@@ -1761,7 +1754,7 @@ func releaseInputTapIfUnused() {
   }
   hotkeyTap = nil
   hotkeyMonitor = nil
-  optionDownAt = nil
+  swallowingSpace = false
 }
 
 func startHotkey() -> [String: Any] {
@@ -1771,7 +1764,7 @@ func startHotkey() -> [String: Any] {
 
 func stopHotkey() {
   hotkeyWanted = false
-  optionDownAt = nil
+  swallowingSpace = false
   releaseInputTapIfUnused()
 }
 

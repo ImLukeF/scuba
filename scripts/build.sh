@@ -32,7 +32,7 @@ cat > "$app/Contents/Info.plist" <<PLIST
   <key>CFBundleVersion</key><string>$version</string>
   <key>LSMinimumSystemVersion</key><string>14.0</string>
   <key>LSUIElement</key><true/>
-  <key>NSMicrophoneUsageDescription</key><string>Scuba listens when you tap Right Option, so you can ask out loud.</string>
+  <key>NSMicrophoneUsageDescription</key><string>Scuba listens when you press Control+Space, so you can ask out loud.</string>
   <key>NSSpeechRecognitionUsageDescription</key><string>Scuba turns what you say into words on this Mac.</string>
   <key>NSAppleEventsUsageDescription</key><string>Scuba works your apps when you ask it to.</string>
 </dict>

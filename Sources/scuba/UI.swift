@@ -311,7 +311,7 @@ extension AppDelegate: NSMenuDelegate {
     let continuous = menu.addItem(withTitle: "Continuous Voice", action: #selector(toggleContinuous), keyEquivalent: "")
     continuous.target = self
     continuous.state = model.continuous ? .on : .off
-    menu.addItem(withTitle: "Ask (tap Right Option)", action: #selector(ask), keyEquivalent: "").target = self
+    menu.addItem(withTitle: "Ask (Control+Space)", action: #selector(ask), keyEquivalent: "").target = self
     menu.addItem(withTitle: "Type a Request", action: #selector(askType), keyEquivalent: "").target = self
     menu.addItem(withTitle: "Ask About Part of the Screen", action: #selector(askRegion), keyEquivalent: "").target = self
     menu.addItem(.separator())
