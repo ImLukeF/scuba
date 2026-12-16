@@ -135,7 +135,7 @@ private func words(saying text: String, in found: CollectResult, exactly: Bool =
   }
 }
 
-let fieldRoles: Set<String> = [kAXTextFieldRole, kAXTextAreaRole, kAXComboBoxRole, kAXIncrementorRole]
+let fieldRoles: Set<String> = [kAXTextFieldRole, kAXTextAreaRole, kAXComboBoxRole, kAXIncrementorRole, kAXSliderRole]
 let dropdownRoles: Set<String> = [kAXPopUpButtonRole, kAXMenuButtonRole, kAXComboBoxRole]
 
 /// The field or dropdown an action means: by its ref, or by its name once it's on screen.

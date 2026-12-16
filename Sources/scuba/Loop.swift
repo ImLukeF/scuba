@@ -45,7 +45,8 @@ A date box in day, month and year parts moves on by itself: click its first part
 paste — everything on the lines after it goes in exactly as written, all at once, until a line that says only /paste. Use \
 it for code, tables and anything long: editors add their own brackets and indents to what you type
 enter weather melbourne — type, then press Return
-fill e5 ada@example.com — click into a field and replace what's in it
+fill e5 ada@example.com — click into a field and replace what's in it. A slider takes a number on its own scale, or a \
+share of the way along: fill e9 30%
 pick e50 7:00pm — choose from a dropdown (PopUpButton or ComboBox) by what the option says, without opening it first. \
 Not for anything else; click those.
 Fields and dropdowns that aren't on the screenshot yet go by name too: fill "Save As" Budget, pick "Paper Size" A4

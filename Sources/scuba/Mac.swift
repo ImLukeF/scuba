@@ -1160,8 +1160,16 @@ let source = CGEventSource(stateID: .hidSystemState)
 let syntheticEventTag: Int64 = 0x5041524C // "PARL"
 
 func post(_ event: CGEvent?) {
-  event?.setIntegerValueField(.eventSourceUserData, value: syntheticEventTag)
-  event?.post(tap: .cghidEventTap)
+  guard let event else { return }
+  event.setIntegerValueField(.eventSourceUserData, value: syntheticEventTag)
+  // macOS also reports the pointer where Scuba left it (a window opening under it, say), untagged. Measuring your
+  // moves from here keeps those from looking like you grabbed the mouse.
+  if ![.keyDown, .keyUp, .flagsChanged, .scrollWheel].contains(event.type) {
+    stateLock.lock()
+    lastPhysicalMouse = event.location
+    stateLock.unlock()
+  }
+  event.post(tap: .cghidEventTap)
 }
 
 /// Glides the pointer to a point the way a fast hand does: quick off the mark, easing in. A trip right across the
@@ -1466,13 +1474,29 @@ func clickRef(_ ref: Ref, button: String, count: Int, flags: CGEventFlags = []) 
   try click(target, button: button, count: count, flags: flags)
 }
 
-/// Replaces what's in a field: clicks into it, selects what's there and types.
+/// Replaces what's in a field: clicks into it, selects what's there and types. A slider is set to the number.
 func fill(_ ref: Ref, with text: String) throws {
+  if ref.role == kAXSliderRole { return try slide(ref, to: text) }
   try clickRef(ref, button: "left", count: 1)
   waitUntil(seconds: 0.3) { (ax(ref.element, kAXFocusedAttribute) as? Bool) == true }
   if let value = axString(ax(ref.element, kAXValueAttribute)), !value.isEmpty { try pressKey("cmd+a") }
   if text.isEmpty { try pressKey("delete") }
   try typeText(text, submit: false)
+}
+
+/// Sets a slider the way accessibility tools do, with the pointer brought to it so you see which one. "30%" means
+/// 30% of the way along, whatever the slider's own scale.
+private func slide(_ ref: Ref, to text: String) throws {
+  guard let wanted = Double(text.filter { "0123456789.-".contains($0) }) else { throw fail("\(ref.name) is a slider; give it a number.") }
+  let low = (ax(ref.element, kAXMinValueAttribute) as? NSNumber)?.doubleValue ?? 0
+  let high = (ax(ref.element, kAXMaxValueAttribute) as? NSNumber)?.doubleValue ?? 100
+  let value = min(max(text.contains("%") ? low + (high - low) * wanted / 100 : wanted, low), high)
+  try glide(to: spot(ref))
+  let now = { (ax(ref.element, kAXValueAttribute) as? NSNumber)?.doubleValue }
+  let close = { now().map { abs($0 - value) <= max((high - low) * 0.02, 0.0001) } ?? false }
+  guard AXUIElementSetAttributeValue(ref.element, kAXValueAttribute as CFString, value as CFNumber) == .success,
+    waitUntil(seconds: 0.5, ready: close)
+  else { throw fail("\(ref.name) wouldn't take \(text); drag it instead.") }
 }
 
 /// Chooses from a dropdown, in any app or page that lists its options, and makes sure the choice landed.

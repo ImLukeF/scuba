@@ -8,6 +8,7 @@
     python3 bench/suite.py --race --by other     another app (or you) does the race; the request is on the clipboard
     python3 bench/suite.py --table            the latest race results side by side
     python3 bench/suite.py --hard             longer work, easiest first: dragging, code, slides, 3D and animation
+    python3 bench/suite.py --fresh            the newest set of jobs, written after the last update
     python3 bench/suite.py --command 'other do {request}' --name other   another command-line agent does the jobs
     python3 bench/suite.py --list             the jobs
 
@@ -1000,6 +1001,106 @@ HARD = [
         orbit_check, 12, setup=lambda: (model_clean(), remove(ORBIT)), cleanup=lambda: (model_clean(), remove(ORBIT)), apps=("Blender", "Preview", "QuickTime Player")),
 ]
 
+# MARK: - Fresh jobs
+# A new set after every update, never run before it, so nothing is shaped around them. 17 December 2026.
+
+def rlist_clean():
+    osa(f'tell application "Reminders" to if exists list "{NAME} groceries" then delete list "{NAME} groceries"')
+
+
+def nfolder_clean():
+    osa(f'tell application "Notes" to if exists folder "{NAME} recipes" then delete folder "{NAME} recipes"')
+
+
+PHOTO = DESKTOP / "scuba-test-photo.png"
+OLD = DESKTOP / "scuba-test-old.txt"
+
+
+def copies_of_photo():
+    return [p for p in DESKTOP.glob("scuba-test-photo*.png") if p != PHOTO]
+
+
+def photo_setup():
+    remove(PHOTO, *copies_of_photo())
+    shutil.copy("/System/Library/CoreServices/CoreTypes.bundle/Contents/Resources/GenericDocumentIcon.icns", PHOTO.with_suffix(".icns"))
+    subprocess.run(["sips", "-s", "format", "png", str(PHOTO.with_suffix(".icns")), "--out", str(PHOTO)], capture_output=True)
+    remove(PHOTO.with_suffix(".icns"))
+
+
+def binned():
+    """What's in the Bin from this job, as Finder sees it (the suite may not read the Bin's folder itself)."""
+    names = osa('tell application "Finder" to get name of every item of trash whose name starts with "scuba-test-old"')
+    return [name for name in names.split(", ") if name]
+
+
+def bin_clean():
+    """Takes the job's file back out of the Bin, then deletes it, leaving the rest of the Bin alone."""
+    if binned():
+        osa('tell application "Finder" to move (every item of trash whose name starts with "scuba-test-old") to (path to desktop folder)')
+    remove(*DESKTOP.glob("scuba-test-old*.txt"))
+
+
+alert = {}
+
+
+def alert_setup():
+    alert["was"] = osa("alert volume of (get volume settings)")
+
+
+def alert_check(_):
+    now = osa("alert volume of (get volume settings)")
+    return now.isdigit() and abs(int(now) - 50) <= 4, f"alert volume {now}"
+
+
+def alert_clean():
+    if alert.get("was", "").isdigit():
+        osa(f"set volume alert volume {alert['was']}")
+
+
+finder = {}
+
+
+def finder_setup():
+    finder["windows"] = osa('tell application "Finder" to get id of every Finder window')
+
+
+def downloads_check(_):
+    name = osa('tell application "Finder" to if (count of Finder windows) > 0 then get name of target of front Finder window')
+    return name == "Downloads", f"front Finder window: {name}"
+
+
+def finder_clean():
+    keep = set(filter(None, finder.get("windows", "").replace(" ", "").split(",")))
+    for wid in filter(None, osa('tell application "Finder" to get id of every Finder window').replace(" ", "").split(",")):
+        if wid not in keep:
+            osa(f'tell application "Finder" to close Finder window id {wid}')
+
+
+FRESH = [
+    Job("rlist", f"Make a new list in Reminders called {NAME} groceries.",
+        lambda _: (osa(f'tell application "Reminders" to exists list "{NAME} groceries"') == "true", "list"), 1,
+        setup=rlist_clean, cleanup=rlist_clean, apps=("Reminders",)),
+    Job("nfolder", f"Make a folder in Notes called {NAME} recipes.",
+        lambda _: (osa(f'tell application "Notes" to exists folder "{NAME} recipes"') == "true", "folder"), 1,
+        setup=nfolder_clean, cleanup=nfolder_clean, apps=("Notes",)),
+    Job("duplicate", "Duplicate scuba-test-photo.png on the Desktop.", lambda _: (len(copies_of_photo()) == 1, f"copies: {len(copies_of_photo())}"), 1,
+        setup=photo_setup, cleanup=lambda: remove(PHOTO, *copies_of_photo())),
+    Job("bin", "Move scuba-test-old.txt on the Desktop to the Bin.", lambda _: (not OLD.exists() and len(binned()) == 1, "binned"), 1,
+        setup=lambda: (bin_clean(), OLD.write_text("old")), cleanup=bin_clean),
+    Job("percent", "Use Calculator to work out 18% of 2450 and tell me the answer.",
+        lambda answer: (441 in numbers_in(answer), answer[:60]), 2, apps=("Calculator",)),
+    Job("weekday", "What day of the week is 25 December 2027?", lambda a: ("saturday" in a.lower(), a[:60]), 1),
+    Job("tab", "Open apple.com/au in a new tab in Chrome.", lambda _: ("apple.com/au" in chrome_url(), chrome_url()[:60]), 1,
+        setup=chrome_setup, cleanup=chrome_clean),
+    Job("wiki", "Look up the Murray River on Wikipedia in Chrome.", lambda _: ("wikipedia.org/wiki/murray_river" in chrome_url().lower(), chrome_url()[:70]), 1,
+        setup=chrome_setup, cleanup=chrome_clean),
+    Job("alert", "Set the Mac's alert volume to 50%.", alert_check, 1, setup=alert_setup, cleanup=alert_clean,
+        apps=("System Settings",)),
+    Job("downloads", "Open a Finder window showing my Downloads folder.", downloads_check, 1,
+        setup=finder_setup, cleanup=finder_clean),
+]
+
+
 JOBS = [
     Job("reminder", f"Add a reminder called {NAME}: drink water, due tomorrow at 9am.", reminder_check, 1,
         setup=reminder_clean, cleanup=reminder_clean, apps=("Reminders",)),
@@ -1204,6 +1305,7 @@ def main():
     parser.add_argument("--engine", default="")
     parser.add_argument("--race", action="store_true")
     parser.add_argument("--hard", action="store_true")
+    parser.add_argument("--fresh", action="store_true")
     parser.add_argument("--by", default="scuba")
     parser.add_argument("--command")
     parser.add_argument("--name", default="other")
@@ -1213,7 +1315,7 @@ def main():
     if args.table:
         race_table()
         return
-    chosen = HARD if args.hard else [job for job in JOBS if not args.race or job.key in sum(RACE.values(), [])]
+    chosen = FRESH if args.fresh else HARD if args.hard else [job for job in JOBS if not args.race or job.key in sum(RACE.values(), [])]
     chosen = [job for job in chosen if not args.only or job.key in args.only.split(",")]
     if args.list:
         for job in chosen:
@@ -1224,7 +1326,9 @@ def main():
     runs = []
     RESULTS.mkdir(exist_ok=True)
     who = args.name if args.command else args.engine or args.by
-    saved = RESULTS / f"{time.strftime('%Y-%m-%d-%H%M')}-{'race-' if args.race else 'hard-' if args.hard else ''}{who}.json"
+    saved = RESULTS / f"{time.strftime('%Y-%m-%d-%H%M')}-{'race-' if args.race else 'hard-' if args.hard else 'fresh-' if args.fresh else ''}{who}.json"
+    # Anything the jobs' apps left running gets quit at the end, in case a check or cleanup woke one up again.
+    were_running = {app: running(app) for job in chosen for app in job.apps}
     for round_ in range(1, args.runs + 1):
         for job in chosen:
             print(f"[{round_}/{args.runs}] {job.key}…", end=" ", flush=True)
@@ -1233,6 +1337,10 @@ def main():
             saved.write_text(json.dumps(runs, indent=2))
             looks = f", {result['looks']} looks (fewest {result['fewest']})" if result["looks"] is not None else ""
             print(f"{'✓' if result['ok'] else '✗'} {result['seconds']}s{looks}  {result['detail']}", flush=True)
+
+    for app, was in were_running.items():
+        if not was:
+            quit_app(app)
 
     if args.race:
         race_table()
