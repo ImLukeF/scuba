@@ -1036,7 +1036,7 @@ JOBS = [
     Job("youtube", "Search YouTube for lo-fi music.", youtube_check, 1, setup=chrome_setup, cleanup=chrome_clean),
     Job("image", "Find a photo of a golden retriever on the web and save it to my Desktop.", image_check, 2,
         setup=everyday_setup, cleanup=everyday_clean),
-    Job("screenshot", "Take a screenshot of the whole screen and save it to the Desktop.", image_check, 1,
+    Job("screenshot", "Take a picture of the whole screen and save it to the Desktop as scuba-test-screen.png.", image_check, 1,
         setup=desktop_setup, cleanup=desktop_clean),
     Job("reef", f"Copy the first sentence of the Wikipedia article on the Great Barrier Reef into a new note called {NAME} reef.",
         reef_check, 2, setup=lambda: (reef_clean(), chrome_setup()), cleanup=lambda: (reef_clean(), chrome_clean()),
