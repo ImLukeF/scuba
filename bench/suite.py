@@ -906,26 +906,39 @@ def deck_check(_):
 
 
 def table_check(_):
-    shapes = in_model(SHAPES)
-    if shapes is None:
-        return False, "no Blender file saved"
-    glass = in_model("""
-out = []
+    """However it was built: something to sit on under a glass ball, and four thin things holding it up."""
+    made = in_model("""
+now = bpy.context.evaluated_depsgraph_get()
+glass, rest = [], []
 for o in bpy.context.scene.objects:
-    for m in (o.data.materials if o.type == 'MESH' else []):
-        for n in (m.node_tree.nodes if m and m.node_tree else []):
-            if n.type == 'BSDF_GLASS' or n.type == 'BSDF_PRINCIPLED' and n.inputs['Transmission Weight'].default_value > 0.5: out.append(o.name)
-""") or []
-    ball = next((s for s in shapes if s["name"] in glass), None)
-    top = max((s for s in shapes if s["size"][2] < 0.4 * min(s["size"][:2]) and s is not ball), key=lambda s: s["size"][0], default=None)
-    if not ball or not top:
-        return False, f"glass: {glass}, top: {top}"
-    surface = top["middle"][2] + top["size"][2] / 2
-    legs = [s for s in shapes if s["size"][2] > 1.5 * max(s["size"][:2]) and s["middle"][2] < top["middle"][2]]
-    corners = {(s["middle"][0] > top["middle"][0], s["middle"][1] > top["middle"][1]) for s in legs}
-    rests = abs(ball["middle"][2] - ball["size"][2] / 2 - surface) < 0.15 * ball["size"][2]
+    if o.type != 'MESH' or o.hide_render: continue
+    clear = any(n.type == 'BSDF_GLASS' or n.type == 'BSDF_PRINCIPLED' and n.inputs['Transmission Weight'].default_value > 0.5
+                for m in o.data.materials if m and m.node_tree for n in m.node_tree.nodes)
+    mesh = o.evaluated_get(now).to_mesh()
+    (glass if clear else rest).append(([o.matrix_world @ v.co for v in mesh.vertices], [tuple(e.vertices) for e in mesh.edges], [tuple(p.vertices) for p in mesh.polygons]))
+out = {'glass': len(glass), 'gap': None, 'legs': 0}
+if glass:
+    points = glass[0][0]
+    low, high = min(p.z for p in points), max(p.z for p in points)
+    middle = sum(points, mathutils.Vector()) / len(points)
+    hits = [h[0].z for v, e, f in rest for h in [mathutils.bvhtree.BVHTree.FromPolygons(v, f).ray_cast(mathutils.Vector((middle.x, middle.y, high)), mathutils.Vector((0, 0, -1)))] if h[0]]
+    if hits:
+        top = max(hits)
+        out['gap'] = round((low - top) / (high - low), 2)
+        size = high - low
+        for step in range(1, 30):
+            z = top - step * size * 0.2
+            cuts = [v[a].lerp(v[b], (z - v[a].z) / (v[b].z - v[a].z)).xy for v, e, f in rest for a, b in e if (v[a].z - z) * (v[b].z - z) < 0]
+            groups = []
+            for p in cuts:
+                near = [g for g in groups if any((p - q).length < size * 0.4 for q in g)]
+                groups = [g for g in groups if g not in near] + [sum(near, []) + [p]]
+            out['legs'] = max(out['legs'], len(groups) if len(groups) == 4 else 0)
+""".replace("now =", "import mathutils.bvhtree\nnow =", 1))
+    if made is None:
+        return False, "no Blender file saved"
     drawn = RENDER.exists()
-    return len(corners) == 4 and rests and drawn, f"legs at {len(corners)} corners, ball rests on top: {rests}, picture: {drawn}"
+    return made["legs"] == 4 and made["gap"] is not None and abs(made["gap"]) < 0.15 and drawn, f"{made}, picture: {drawn}"
 
 
 ORBIT = DESKTOP / "scuba-test-orbit.mp4"

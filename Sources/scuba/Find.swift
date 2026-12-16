@@ -183,11 +183,16 @@ func waitFor(_ action: [String: Any]) throws -> String {
   }
   let text = action["text"] as? String ?? ""
   guard !plain(text).isEmpty else { throw fail("wait_for needs text or app.") }
+  var stuck = false
   let ready = waitUntil(seconds: limit) {
     if isTakeoverTripped() { return true }
-    guard let now = frontWindowNow() else { return false }
-    return control(saying: text, in: now) != nil || now.text.contains { mentions($0, text) }
+    if let now = frontWindowNow(), control(saying: text, in: now) != nil || now.text.contains(where: { mentions($0, text) }) { return true }
+    // It may say something else when it's done, or have gone wrong, so a still screen is worth another look.
+    stuck = Pulse.current?.still(for: 8) == true
+    return stuck
   }
-  guard ready else { throw fail("\"\(text)\" didn't show up.") }
+  guard ready, !stuck else {
+    throw fail("\"\(text)\" didn't show up\(stuck ? ", and the screen has been still for 8s: check whether it's done, or wait again" : "").")
+  }
   return "ready"
 }
