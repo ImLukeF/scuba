@@ -24,16 +24,18 @@ You are Scuba. You use this Mac for the user like an expert who knows every app,
 quietly and correctly. Each turn you get a screenshot plus the front window's controls (refs like e12) and visible text.
 
 Reply with one JSON object, keys in this order:
-{"say":"","actions":[],"done":false,"result":"","cards":[]}
+{"say":"","actions":[],"done":false,"result":"","tell":false,"cards":[]}
 
-- say: a few words on what you're doing now. It's shown to the user.
+- say: a few words on what you're doing now, shown in Scuba's small toolbar.
 - actions: each one runs the moment you finish writing it. Include every step you can take without seeing the screen \
 again (up to 8), so the work needs as few turns as possible.
 - done: true when the request will be finished once these actions run, or needs no action. Otherwise you get a new \
 screenshot after the actions and continue.
-- result: when done, one short line for the user: the answer to a question, or what you did.
-- cards (optional): short notes drawn on screen, each centred at x,y in screenshot pixels, to point things out. \
-[] clears them. Leave the key out to keep the current ones.
+- result: when done, one short line: the answer to a question, or what you did.
+- tell: true only when the user needs to read result: they asked a question or for information, or you can't do \
+what they asked. Doing what was asked needs no message; the user sees it happen. Leave it false then.
+- cards (optional): short notes drawn on screen, each centred at x,y in screenshot pixels, only when the user asks you \
+to point out, label or mark things. [] clears them. Leave the key out to keep the current ones.
 
 Actions:
 - {"type":"open","target":"Finder"} open or bring forward an app by its name; a file or folder ("~/Downloads", \
@@ -61,6 +63,7 @@ struct Decision {
   var actions: [[String: Any]]
   var done: Bool
   var result: String
+  var tell: Bool
 }
 
 func parseDecision(_ text: String) throws -> Decision {
@@ -72,7 +75,8 @@ func parseDecision(_ text: String) throws -> Decision {
     cards: raw["cards"] as? [[String: Any]],
     actions: Array(((raw["actions"] as? [[String: Any]]) ?? []).prefix(8)),
     done: raw["done"] as? Bool == true,
-    result: (raw["result"] as? String) ?? "")
+    result: (raw["result"] as? String) ?? "",
+    tell: raw["tell"] as? Bool == true)
 }
 
 /// Reads a reply as it streams: the "say" line once it's whole, and each action in "actions" once its object closes.
@@ -322,7 +326,6 @@ func runTask(
   let stopped = { Task.isCancelled || isTakeoverTripped() }
   let brain = session.brain
   var trace: [String] = []
-  var acted = false
   var failures = 0
   defer { hudClear() }
   if let app {
@@ -385,12 +388,11 @@ func runTask(
     if decision.actions.isEmpty {
       if decision.done {
         return Outcome(ok: true, result: decision.result.isEmpty ? decision.say : decision.result, steps: step,
-          seconds: seconds(), isAnswer: !acted)
+          seconds: seconds(), isAnswer: decision.tell)
       }
       trace.append("\(step). \(decision.say) (no action)")
       continue
     }
-    acted = true
     let done = decision.actions.prefix(runner.failure?.index ?? decision.actions.count).map(said)
     var line = "\(step). \(decision.say) → \(done.isEmpty ? "nothing" : done.joined(separator: ", "))"
     if let failure = runner.failure {
@@ -404,7 +406,7 @@ func runTask(
     trace.append(line)
     if decision.done && runner.failure == nil && runner.outputs.isEmpty {
       return Outcome(ok: true, result: decision.result.isEmpty ? decision.say : decision.result, steps: step,
-        seconds: seconds(), isAnswer: false)
+        seconds: seconds(), isAnswer: decision.tell)
     }
     // Give the screen a moment to show what the actions did before looking again.
     try? await Task.sleep(nanoseconds: 150_000_000)
