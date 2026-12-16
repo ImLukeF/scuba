@@ -6,6 +6,8 @@ import AppKit
 private final class CameraEye: NSObject, AVCaptureVideoDataOutputSampleBufferDelegate, @unchecked Sendable {
   let session = AVCaptureSession()
   let ready = DispatchSemaphore(value: 0)
+  /// How wide the picture is for its height.
+  private(set) var shape: CGFloat = 16 / 9
   private let queue = DispatchQueue(label: "scuba.camera", qos: .userInitiated)
   private let context = CIContext()
   private var started: TimeInterval?
@@ -15,10 +17,6 @@ private final class CameraEye: NSObject, AVCaptureVideoDataOutputSampleBufferDel
   private let lock = NSLock()
 
   var photo: CGImage? { lock.withLock { best?.image } }
-
-  override init() {
-    super.init()
-  }
 
   func start() throws {
     guard let camera = AVCaptureDevice.default(for: .video) else { throw fail("This Mac has no camera connected.") }
@@ -31,6 +29,9 @@ private final class CameraEye: NSObject, AVCaptureVideoDataOutputSampleBufferDel
     guard session.canAddInput(input), session.canAddOutput(output) else { throw fail("The camera is busy.") }
     session.addInput(input)
     session.addOutput(output)
+    if let connection = output.connection(with: .video) { showAsIs(connection) }
+    let size = CMVideoFormatDescriptionGetDimensions(camera.activeFormat.formatDescription)
+    if size.width > 0, size.height > 0 { shape = CGFloat(size.width) / CGFloat(size.height) }
     session.startRunning()
   }
 
@@ -60,8 +61,8 @@ private final class CameraEye: NSObject, AVCaptureVideoDataOutputSampleBufferDel
     let (light, sharpness) = look(pixels)
     let moved = last.map { zip($0.light, light).reduce(0) { $0 + abs(Int($1.0) - Int($1.1)) } / max(1, light.count) }
     last = (light, now)
-    // The first pictures are dark and blurred, and nobody holds something up that fast.
-    guard now - started! > 1.5 else { return }
+    // The first pictures are dark and blurred, and it takes a moment to line something up.
+    guard now - started! > 2.5 else { return }
     if moved ?? 99 > 6 {
       stillSince = nil
       lock.withLock { best = nil }
@@ -70,8 +71,15 @@ private final class CameraEye: NSObject, AVCaptureVideoDataOutputSampleBufferDel
       let image = context.createCGImage(CIImage(cvPixelBuffer: pixels), from: CGRect(x: 0, y: 0, width: CVPixelBufferGetWidth(pixels), height: CVPixelBufferGetHeight(pixels))) {
       lock.withLock { best = (image, sharpness) }
     }
-    if let stillSince, now - stillSince > 0.7 { ready.signal() }
+    if let stillSince, now - stillSince > 1 { ready.signal() }
   }
+}
+
+/// Writing has to read the right way round, so the picture is never flipped like a mirror.
+private func showAsIs(_ connection: AVCaptureConnection) {
+  guard connection.isVideoMirroringSupported else { return }
+  connection.automaticallyAdjustsVideoMirroring = false
+  connection.isVideoMirrored = false
 }
 
 /// Asks for the camera or microphone the first time. The user needs their mouse to answer, so moving it isn't taking over.
@@ -93,17 +101,18 @@ func allow(_ kind: AVMediaType, called name: String, pane: String) throws {
 /// Shows the camera, waits for what's in front of it to be held still, and takes its picture for the engine's next look.
 func seeCamera() throws -> String {
   try allow(.video, called: "camera", pane: "Camera")
+  // Reaching for the mouse while holding something up isn't taking over; pressing Escape twice still stops it.
+  endActionWindow()
+  defer { beginActionWindow() }
   let eye = CameraEye()
   try eye.start()
-  var panel: NSPanel?
-  DispatchQueue.main.async { panel = cameraPanel(eye.session) }
-  defer {
-    eye.stop()
-    DispatchQueue.main.async { panel?.orderOut(nil) }
-  }
-  _ = hold(10, until: eye.ready)
+  let frame = onMain { MainActor.assumeIsolated { Viewfinder(eye.session, shape: eye.shape) } }
+  _ = hold(20, until: eye.ready)
+  let photo = isTakeoverTripped() ? nil : eye.photo
+  DispatchQueue.main.async { frame.close(showing: photo) }
+  eye.stop()
   if isTakeoverTripped() { throw fail("Stopped: You took control.") }
-  guard let photo = eye.photo else { throw fail("The camera didn't give a picture.") }
+  guard let photo else { throw fail("The camera didn't give a picture.") }
   let scale = min(1, 1568 / CGFloat(max(photo.width, photo.height)))
   let size = CGSize(width: CGFloat(photo.width) * scale, height: CGFloat(photo.height) * scale)
   let small = CGContext(data: nil, width: Int(size.width), height: Int(size.height), bitsPerComponent: 8, bytesPerRow: 0,
@@ -114,28 +123,47 @@ func seeCamera() throws -> String {
   return "looked"
 }
 
-/// A small mirror under Scuba's pill, so the user can see what the camera sees.
-private func cameraPanel(_ session: AVCaptureSession) -> NSPanel {
-  let area = (NSScreen.screens.first { $0.frame.contains(NSEvent.mouseLocation) } ?? NSScreen.main)?.visibleFrame ?? .zero
-  let size = NSSize(width: 400, height: 225)
-  let panel = NSPanel(contentRect: NSRect(x: area.midX - size.width / 2, y: area.maxY - size.height - 64, width: size.width, height: size.height),
-    styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
-  panel.level = .statusBar
-  panel.isOpaque = false
-  panel.backgroundColor = .clear
-  panel.hasShadow = true
-  panel.ignoresMouseEvents = true
-  panel.hidesOnDeactivate = false
-  panel.isReleasedWhenClosed = false
-  panel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]
-  let preview = AVCaptureVideoPreviewLayer(session: session)
-  preview.videoGravity = .resizeAspectFill
-  preview.cornerRadius = 14
-  preview.masksToBounds = true
-  let view = NSView(frame: NSRect(origin: .zero, size: size))
-  view.layer = preview
-  view.wantsLayer = true
-  panel.contentView = view
-  panel.orderFrontRegardless()
-  return panel
+/// The camera's picture, big enough to line up a shot: all of what Scuba will see, the same way round.
+@MainActor
+private final class Viewfinder {
+  private let panel: AnnotationPanel
+  private let preview: AVCaptureVideoPreviewLayer
+
+  init(_ session: AVCaptureSession, shape: CGFloat) {
+    let area = (NSScreen.screens.first { $0.frame.contains(NSEvent.mouseLocation) } ?? NSScreen.main)?.visibleFrame ?? .zero
+    let width = min(area.width * 0.6, area.height * 0.7 * shape)
+    let size = NSSize(width: width.rounded(), height: (width / shape).rounded())
+    panel = AnnotationPanel(shadow: true)
+    preview = AVCaptureVideoPreviewLayer(session: session)
+    preview.videoGravity = .resizeAspect
+    preview.backgroundColor = .black
+    preview.cornerRadius = 18
+    preview.masksToBounds = true
+    if let connection = preview.connection { showAsIs(connection) }
+    let view = NSView(frame: NSRect(origin: .zero, size: size))
+    view.layer = preview
+    view.wantsLayer = true
+    panel.contentView = view
+    panel.setFrame(NSRect(x: area.midX - size.width / 2, y: area.midY - size.height / 2, width: size.width, height: size.height), display: true)
+    panel.orderFrontRegardless()
+    noteViewfinder(panel.windowNumber)
+  }
+
+  /// Holds on the photo for a moment, so the user sees what was taken.
+  func close(showing photo: CGImage?) {
+    if let photo {
+      let still = CALayer()
+      still.frame = preview.bounds
+      still.contents = photo
+      still.contentsGravity = .resizeAspect
+      still.borderColor = .white
+      still.borderWidth = 4
+      still.cornerRadius = preview.cornerRadius
+      preview.addSublayer(still)
+    }
+    DispatchQueue.main.asyncAfter(deadline: .now() + (photo == nil ? 0 : 0.7)) { [self] in
+      panel.orderOut(nil)
+      noteViewfinder(nil)
+    }
+  }
 }

@@ -11,10 +11,13 @@ final class KeyPanel: NSPanel {
 }
 
 private var shownWindows: (pill: Int?, notes: [Int]) = (nil, [])
+private var shownViewfinder: Int?
 private let shownLock = NSLock()
 
 /// Scuba's own windows, left out of everything the engine sees.
-func overlayWindowIDs() -> [Int] { shownLock.withLock { [shownWindows.pill].compactMap { $0 } + shownWindows.notes } }
+func overlayWindowIDs() -> [Int] { shownLock.withLock { [shownWindows.pill, shownViewfinder].compactMap { $0 } + shownWindows.notes } }
+
+func noteViewfinder(_ id: Int?) { shownLock.withLock { shownViewfinder = id } }
 
 /// The pill, left out of pictures taken for the user too.
 func overlayPillID() -> Int? { shownLock.withLock { shownWindows.pill } }
