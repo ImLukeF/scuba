@@ -6,7 +6,9 @@ final class Model: ObservableObject {
   enum Phase { case idle, listening, typing, picking, working, done }
 
   @Published private(set) var phase: Phase = .idle
-  @Published var typedText = ""
+  @Published var typedText = "" {
+    didSet { if phase == .typing, typedText != oldValue { draftSoon(typedText, after: 0.5) } }
+  }
   private var hasSpeech = false
   @Published private(set) var answer: String?
   @Published private(set) var region: Region?
@@ -29,6 +31,7 @@ final class Model: ObservableObject {
   private var engineName = Config.load().engineName
   private var work: Task<Outcome, Never>?
   private var timer: Timer?
+  private var draftTimer: Timer?
   private var turn = 0
 
   init(listener: VoiceInput? = nil, idleSeconds: TimeInterval = 30,
@@ -40,7 +43,10 @@ final class Model: ObservableObject {
     self.listener.onWords = { [weak self] words in
       guard let self, self.listening else { return }
       self.hasSpeech = !words.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-      if self.phase == .listening { self.scheduleClose(after: self.idleSeconds) }
+      if self.phase == .listening {
+        self.scheduleClose(after: self.idleSeconds)
+        self.draftSoon(words, after: 0.25)
+      }
     }
     self.listener.onEnd = { [weak self] words in self?.heard(words) }
     self.listener.onProblem = { [weak self] problem in
@@ -118,6 +124,7 @@ final class Model: ObservableObject {
     if session == nil { session = makeSession(name) }
     guard let active = session else { return nil }
     timer?.invalidate()
+    draftTimer?.invalidate()
     if !listening { region = nil; typedText = "" }
     answer = nil
     status = "Looking"
@@ -166,6 +173,20 @@ final class Model: ObservableObject {
       status = stopped ? "Stopped" : (outcome.ok ? "Done" : "Couldn’t finish")
       phase = .done
       scheduleClose(after: answer == nil ? 2 : 30)
+    }
+  }
+
+  /// Once you pause, has the engine start on what you've said so far. Nothing runs until you finish.
+  private func draftSoon(_ words: String, after seconds: TimeInterval) {
+    draftTimer?.invalidate()
+    let text = words.trimmingCharacters(in: .whitespacesAndNewlines)
+    guard !text.isEmpty else { return }
+    draftTimer = Timer.scheduledTimer(withTimeInterval: seconds, repeats: false) { [weak self] fired in
+      MainActor.assumeIsolated {
+        guard let self, self.draftTimer === fired, self.work == nil,
+              self.phase == .listening || self.phase == .typing else { return }
+        self.session?.prepare(text, region: self.region)
+      }
     }
   }
 

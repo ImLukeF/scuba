@@ -324,10 +324,29 @@ func toHelper(_ action: [String: Any]) -> [String: Any] {
   return ["type": "drag", "fromX": action["x"] ?? 0, "fromY": action["y"] ?? 0, "toX": action["toX"] ?? 0, "toY": action["toY"] ?? 0]
 }
 
+/// The picture in a screen read, or why there isn't one.
+func screenshot(_ screen: [String: Any]) throws -> Data {
+  guard let image = (screen["image"] as? String).flatMap({ Data(base64Encoded: $0) }) else {
+    throw fail(screen["imageError"] as? String
+      ?? "Scuba can't see the screen. Allow it in System Settings › Privacy & Security › Screen Recording.")
+  }
+  return image
+}
+
+/// What the engine reads for a step: the request (or the last step, once the engine has the conversation) and the screen.
+func stepPrompt(_ task: String, step: Int, screen: [String: Any], region: Region?, session: MacSession,
+                trace: [String]) -> String {
+  let seen = describeScreen(screen, region: region) + NoteBoard.shared.describe() + "\n\nStep \(step) of at most \(maxSteps)."
+  return session.takeCutOff() + (session.primed
+    ? (step == 1 ? "New request: \(task)\n\n" : (trace.last.map { "Last step: \($0)\n\n" } ?? "")) + seen
+    : session.context + "Request: \(task)\n\n" + (trace.isEmpty ? "" : "Steps so far:\n\(trace.joined(separator: "\n"))\n\n") + seen)
+}
+
 /// Runs a task until the engine says it's done, you take over, two steps fail in a row, or time runs out.
 /// `exclude` lists Scuba's own windows, so they're left out of the picture.
+/// `head` is a first step drafted while you were still talking; it's used in place of asking again.
 func runTask(
-  _ task: String, context: String, session: MacSession, app: String? = nil, region: Region? = nil,
+  _ task: String, session: MacSession, head: Draft? = nil, app: String? = nil, region: Region? = nil,
   exclude: @escaping () -> [Int] = { [] },
   present: @MainActor @Sendable ([ScreenCard]) -> Void, status: @escaping (String) -> Void
 ) async -> Outcome {
@@ -348,37 +367,42 @@ func runTask(
   for step in 1...maxSteps {
     if stopped() { return Outcome(ok: false, result: "Stopped.", steps: step - 1, seconds: seconds()) }
     if Date().timeIntervalSince(started) > totalTimeout { break }
-    let screen: [String: Any]
-    do {
-      screen = try readScreenNow(app: step == 1 ? app : nil, region: region, exclude: exclude())
-    } catch {
-      return Outcome(ok: false, result: (error as? Failure)?.message ?? error.localizedDescription, steps: step - 1, seconds: seconds())
+    let draft = step == 1 ? head : nil
+    var screen: [String: Any] = [:]
+    let ask: (@escaping (String) -> Void) async throws -> String
+    if let draft {
+      ask = { onText in try await draft.follow(onText) }
+    } else {
+      let image: Data
+      do {
+        screen = try readScreenNow(app: step == 1 ? app : nil, region: region, exclude: exclude())
+        image = try screenshot(screen)
+      } catch {
+        return Outcome(ok: false, result: (error as? Failure)?.message ?? error.localizedDescription, steps: step - 1, seconds: seconds())
+      }
+      let prompt = stepPrompt(task, step: step, screen: screen, region: region, session: session, trace: trace)
+      let wait = min(brain.stepTimeout, max(1, totalTimeout - Date().timeIntervalSince(started)))
+      ask = { onText in
+        try await withTimeout(wait, "The engine") {
+          try await brain.ask(system: loopSystem, prompt: prompt, jpeg: image, session: session.id, onText: onText)
+        }
+      }
     }
-    guard let image = (screen["image"] as? String).flatMap({ Data(base64Encoded: $0) }) else {
-      return Outcome(ok: false, result: screen["imageError"] as? String
-        ?? "Scuba can't see the screen. Allow it in System Settings › Privacy & Security › Screen Recording.",
-        steps: step - 1, seconds: seconds())
-    }
-    let seen = describeScreen(screen, region: region) + NoteBoard.shared.describe() + "\n\nStep \(step) of at most \(maxSteps)."
-    let prompt = session.primed
-      ? (step == 1 ? "New request: \(task)\n\n" : (trace.last.map { "Last step: \($0)\n\n" } ?? "")) + seen
-      : context + "Request: \(task)\n\n" + (trace.isEmpty ? "" : "Steps so far:\n\(trace.joined(separator: "\n"))\n\n") + seen
     let runner = ActionRunner()
     var reader = ReplyReader()
     let readerLock = NSLock()
     var announced = false
     let decision: Decision
     do {
-      let raw = try await withTimeout(min(brain.stepTimeout, max(1, totalTimeout - Date().timeIntervalSince(started))), "The engine") {
-        try await brain.ask(system: loopSystem, prompt: prompt, jpeg: image, session: session.id) { piece in
-          let (say, actions): (String?, [[String: Any]]) = readerLock.withLock {
-            reader.add(piece)
-            return (reader.say, reader.actions)
-          }
-          if let say, !announced, !say.isEmpty { announced = true; status(say) }
-          runner.offer(actions)
+      let raw = try await ask { piece in
+        let (say, actions): (String?, [[String: Any]]) = readerLock.withLock {
+          reader.add(piece)
+          return (reader.say, reader.actions)
         }
+        if let say, !announced, !say.isEmpty { announced = true; status(say) }
+        runner.offer(actions)
       }
+      if let draft { screen = draft.screen }
       decision = try parseDecision(raw)
       session.primed = brain.stateful
     } catch {

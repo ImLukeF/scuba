@@ -21,6 +21,9 @@ import Testing
 private final class SessionStub: TaskSession, @unchecked Sendable {
   private let lock = NSLock()
   private var requests: [String] = []
+  private var drafts: [String] = []
+  var prepared: [String] { lock.withLock { drafts } }
+  func prepare(_ request: String, region: Region?) { lock.withLock { drafts.append(request) } }
   private var selections: [Region?] = []
   var regions: [Region?] { lock.withLock { selections } }
   private var inFlight = 0
@@ -193,4 +196,24 @@ struct SessionTests {
   }
 
 
+
+  @Test func draftsWhatYouSayOnceYouPause() async throws {
+    let speech = SpeechStub()
+    let session = SessionStub()
+    let model = Model(listener: speech, makeSession: { _ in session })
+    model.open(listening: true)
+    speech.onWords?("open my")
+    speech.onWords?("open my downloads")
+    try await Task.sleep(for: .milliseconds(400))
+    #expect(session.prepared == ["open my downloads"])
+    speech.draft = "open my downloads"
+    speech.finishPhrase()
+    try await settle(model)
+    #expect(session.seen == ["open my downloads"])
+  }
+
+  @Test func draftsMatchTheSameWords() {
+    #expect(sameWords("Open my downloads.", "open my Downloads"))
+    #expect(!sameWords("open my", "open my downloads"))
+  }
 }
