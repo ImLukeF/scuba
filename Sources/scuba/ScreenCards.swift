@@ -55,8 +55,8 @@ struct ScreenCard: Equatable, Codable {
   }
 }
 
-/// The notes Scuba has put on screen. They stay until you ask for them to go, whatever else Scuba does,
-/// and are saved so they come back after Scuba quits.
+/// The text Scuba has put on screen. Notes you asked for stay until you ask for them to go, whatever else Scuba
+/// does, and are saved so they come back after Scuba quits. Hints Scuba added itself go at your next request.
 final class NoteBoard {
   static let shared = NoteBoard(file: Config.folder.appendingPathComponent("notes.json"))
 
@@ -66,6 +66,7 @@ final class NoteBoard {
   private let lock = NSLock()
   private let file: URL?
   private var saved = Saved()
+  private var hints: [ScreenCard] = []
 
   init(file: URL? = nil) {
     self.file = file
@@ -73,10 +74,10 @@ final class NoteBoard {
        let loaded = try? JSONDecoder().decode(Saved.self, from: data) { saved = loaded }
   }
 
-  var cards: [ScreenCard] { lock.withLock { saved.notes.map(\.card) } }
+  var cards: [ScreenCard] { lock.withLock { saved.notes.map(\.card) + hints } }
 
-  /// Adds and removes notes (ids, or "all") and returns every note left on screen.
-  func change(adding cards: [ScreenCard], removing ids: [String]) -> [ScreenCard] {
+  /// Adds and removes notes (ids, or "all"), adds hints, and returns everything left on screen.
+  func change(adding cards: [ScreenCard], removing ids: [String], hints added: [ScreenCard] = []) -> [ScreenCard] {
     lock.withLock {
       if ids.contains(where: { $0.lowercased() == "all" }) { saved.notes.removeAll() }
       else { saved.notes.removeAll { ids.contains($0.id) } }
@@ -84,8 +85,17 @@ final class NoteBoard {
         saved.notes.append(Note(id: "n\(saved.next)", card: card))
         saved.next += 1
       }
+      hints += added
       if let file, let data = try? JSONEncoder().encode(saved) { try? data.write(to: file, options: .atomic) }
-      return saved.notes.map(\.card)
+      return saved.notes.map(\.card) + hints
+    }
+  }
+
+  /// Takes the hints off; true when there were some.
+  func clearHints() -> Bool {
+    lock.withLock {
+      defer { hints.removeAll() }
+      return !hints.isEmpty
     }
   }
 

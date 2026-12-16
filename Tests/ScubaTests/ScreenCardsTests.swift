@@ -34,6 +34,16 @@ struct ScreenCardsTests {
     #expect(board.describe().isEmpty)
   }
 
+  @Test func hintsGoButNotesStay() {
+    let board = NoteBoard()
+    let water = ScreenCard(text: "Water", point: CGPoint(x: 10, y: 10))
+    let pick = ScreenCard(text: "Work or personal?", point: CGPoint(x: 50, y: 50))
+    #expect(board.change(adding: [water], removing: [], hints: [pick]) == [water, pick])
+    #expect(board.clearHints())
+    #expect(board.cards == [water])
+    #expect(!board.clearHints())
+  }
+
   @Test func notesComeBackAfterRestart() throws {
     let file = FileManager.default.temporaryDirectory.appendingPathComponent("scuba-notes-\(UUID().uuidString).json")
     defer { try? FileManager.default.removeItem(at: file) }

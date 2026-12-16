@@ -38,6 +38,10 @@ what they asked. Doing what was asked needs no message; the user sees it happen.
 centred at x,y in screenshot pixels. Notes stay on screen, across requests, until the user asks to remove them.
 - remove_notes (optional): ids of notes the user asked to remove, e.g. ["n2"], or ["all"]. Never remove a note the \
 user didn't ask to remove.
+- hints (optional): your own text on screen, same shape as notes, placed beside what it's about. Only when the user \
+would want to see it: a choice you can't make for them, something stopping you (like a password), or something \
+they'd otherwise miss. Never progress or what you did; the user sees that happen. Hints go at the user's next request. Don't \
+repeat a hint in result with tell true; say it once.
 
 Actions:
 - {"type":"open","target":"Finder"} open or bring forward an app by its name; a file or folder ("~/Downloads", \
@@ -63,6 +67,7 @@ struct Decision {
   var say: String
   var notes: [[String: Any]]
   var removeNotes: [String]
+  var hints: [[String: Any]]
   var actions: [[String: Any]]
   var done: Bool
   var result: String
@@ -77,6 +82,7 @@ func parseDecision(_ text: String) throws -> Decision {
     say: (raw["say"] as? String) ?? "",
     notes: (raw["notes"] as? [[String: Any]]) ?? [],
     removeNotes: (raw["remove_notes"] as? [String]) ?? [],
+    hints: (raw["hints"] as? [[String: Any]]) ?? [],
     actions: Array(((raw["actions"] as? [[String: Any]]) ?? []).prefix(8)),
     done: raw["done"] as? Bool == true,
     result: (raw["result"] as? String) ?? "",
@@ -332,6 +338,7 @@ func runTask(
   var trace: [String] = []
   var failures = 0
   defer { hudClear() }
+  if NoteBoard.shared.clearHints() { await present(NoteBoard.shared.cards) }
   if let app {
     status("Opening \(app)")
     do { _ = try openThing(app) } catch {
@@ -386,9 +393,10 @@ func runTask(
     }
     if !announced, !decision.say.isEmpty { status(decision.say) }
     runner.offer(decision.actions)
-    if !decision.notes.isEmpty || !decision.removeNotes.isEmpty {
+    if !decision.notes.isEmpty || !decision.removeNotes.isEmpty || !decision.hints.isEmpty {
       await present(NoteBoard.shared.change(adding: ScreenCard.resolve(decision.notes, screen: screen, region: region),
-                                            removing: decision.removeNotes))
+                                            removing: decision.removeNotes,
+                                            hints: ScreenCard.resolve(decision.hints, screen: screen, region: region)))
     }
     await runner.settle()
     if stopped() { return Outcome(ok: false, result: "Stopped: you took over.", steps: step, seconds: seconds()) }
