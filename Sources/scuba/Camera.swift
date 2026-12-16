@@ -74,16 +74,25 @@ private final class CameraEye: NSObject, AVCaptureVideoDataOutputSampleBufferDel
   }
 }
 
+/// Asks for the camera or microphone the first time. The user needs their mouse to answer, so moving it isn't taking over.
+func allow(_ kind: AVMediaType, called name: String, pane: String) throws {
+  if AVCaptureDevice.authorizationStatus(for: kind) == .notDetermined {
+    endActionWindow()
+    defer { beginActionWindow() }
+    let answered = DispatchSemaphore(value: 0)
+    AVCaptureDevice.requestAccess(for: kind) { _ in answered.signal() }
+    _ = answered.wait(timeout: .now() + 60)
+    // Their hand is still moving away from the button.
+    usleep(700_000)
+  }
+  guard AVCaptureDevice.authorizationStatus(for: kind) == .authorized else {
+    throw fail("Scuba isn't allowed to use the \(name). The user can allow it in System Settings › Privacy & Security › \(pane).")
+  }
+}
+
 /// Shows the camera, waits for what's in front of it to be held still, and takes its picture for the engine's next look.
 func seeCamera() throws -> String {
-  if AVCaptureDevice.authorizationStatus(for: .video) == .notDetermined {
-    let answered = DispatchSemaphore(value: 0)
-    AVCaptureDevice.requestAccess(for: .video) { _ in answered.signal() }
-    _ = hold(60, until: answered)
-  }
-  guard AVCaptureDevice.authorizationStatus(for: .video) == .authorized else {
-    throw fail("Scuba isn't allowed to use the camera. The user can allow it in System Settings › Privacy & Security › Camera.")
-  }
+  try allow(.video, called: "camera", pane: "Camera")
   let eye = CameraEye()
   try eye.start()
   var panel: NSPanel?

@@ -26,14 +26,7 @@ func waitForSound(_ action: [String: Any]) throws -> String {
   // Short, overlapping windows, so a quick sound is caught soon after it's made.
   request.windowDuration = CMTime(seconds: 0.5, preferredTimescale: 48_000)
   request.overlapFactor = 0.75
-  if AVCaptureDevice.authorizationStatus(for: .audio) == .notDetermined {
-    let answered = DispatchSemaphore(value: 0)
-    AVCaptureDevice.requestAccess(for: .audio) { _ in answered.signal() }
-    _ = hold(60, until: answered)
-  }
-  guard AVCaptureDevice.authorizationStatus(for: .audio) == .authorized else {
-    throw fail("Scuba isn't allowed to use the microphone. The user can allow it in System Settings › Privacy & Security › Microphone.")
-  }
+  try allow(.audio, called: "microphone", pane: "Microphone")
   let engine = AVAudioEngine()
   let format = engine.inputNode.outputFormat(forBus: 0)
   guard format.sampleRate > 0 else { throw fail("This Mac has no microphone connected.") }
