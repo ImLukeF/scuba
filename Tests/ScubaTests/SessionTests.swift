@@ -54,6 +54,14 @@ private final class SessionStub: TaskSession, @unchecked Sendable {
 
 @Suite(.serialized) @MainActor
 struct SessionTests {
+  @Test func knowsTheAppsOnThisMac() {
+    let apps = installedApps()
+    // One of each: an ordinary app, and one a folder further in.
+    #expect(apps.contains("Calculator"))
+    #expect(apps.contains("Terminal"))
+    #expect(Set(apps).count == apps.count)
+  }
+
   private func settle(_ model: Model) async throws {
     for _ in 0..<200 {
       if model.phase != .working { return }

@@ -88,6 +88,18 @@ func regularApps() -> [NSRunningApplication] {
   NSWorkspace.shared.runningApplications.filter { $0.activationPolicy == .regular }
 }
 
+/// The names of the apps on this Mac, open or not: everything in its Applications folders and one folder further in.
+func installedApps() -> [String] {
+  let files = FileManager.default
+  func inside(_ folder: URL) -> [URL] {
+    (try? files.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil, options: .skipsHiddenFiles)) ?? []
+  }
+  func isApp(_ url: URL) -> Bool { url.pathExtension == "app" }
+  let found = files.urls(for: .allApplicationsDirectory, in: .allDomainsMask).flatMap(inside)
+  let apps = found.filter(isApp) + found.filter { !isApp($0) }.flatMap(inside).filter(isApp)
+  return Set(apps.map { $0.deletingPathExtension().lastPathComponent }).sorted()
+}
+
 /// A running app by bundle id or name: exact first, then a name that starts with or contains the words.
 func runningApp(_ query: String) -> NSRunningApplication? {
   let q = query.trimmingCharacters(in: .whitespaces).lowercased()

@@ -22,6 +22,7 @@ final class MacSession: TaskSession, @unchecked Sendable {
   /// The engine's last reply was to a draft of a request you then said differently; none of it ran.
   private var cutOff = false
   private var recent: [String] = []
+  private var told: [String] = []
   private let lock = NSLock()
   private var draft: Draft?
   private var wanted: (request: String, region: Region?)?
@@ -38,6 +39,14 @@ final class MacSession: TaskSession, @unchecked Sendable {
   /// Engines that don't keep the conversation get the last few requests and results instead.
   var context: String {
     recent.isEmpty ? "" : "Earlier in this session (done already):\n" + recent.joined(separator: "\n") + "\n\n"
+  }
+
+  /// The apps on this Mac, unless the engine already has this same list.
+  func apps() -> String {
+    let apps = installedApps()
+    guard !primed || apps != told else { return "" }
+    told = apps
+    return "Apps on this Mac: \(apps.joined(separator: ", "))\n\n"
   }
 
   /// Says once, at the start of the next prompt, that the engine's last reply was to a draft that never ran.

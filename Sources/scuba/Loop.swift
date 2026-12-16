@@ -50,7 +50,8 @@ key cmd+t — modifiers cmd/shift/alt/ctrl with a letter, digit, return, escape,
 home/end, pageup/pagedown or f1-f12. Several in a row: key down down return
 scroll 640 400 500 — scroll there; positive goes down
 drag 100 200 400 200 — from one spot to another; a ref can stand for a spot: drag e4 e9
-open Finder — an app by its name, a file or folder (~/Downloads) or a web address. "open ~/a.html | Safari" picks the app.
+open Finder — an app by its name, a file or folder (~/Downloads) or a web address. "open ~/a.html | Safari" picks the \
+app. You're given the apps on this Mac; for one that isn't there, search the Mac with Spotlight before saying so.
 wait "Inbox" — until that text shows (up to 5s)
 wait app Notes — until that app is in front
 wait change 100 200 300 300 10 — until that part of the screenshot (x y w h) changes, at most 10 seconds. The next \
@@ -273,7 +274,7 @@ func screenshot(_ screen: [String: Any]) throws -> Data {
 func stepPrompt(_ task: String, step: Int, screen: [String: Any], region: Region?, session: MacSession,
                 trace: [String]) -> String {
   let seen = describeScreen(screen, region: region) + NoteBoard.shared.describe() + "\n\nStep \(step) of at most \(maxSteps)."
-  return session.takeCutOff() + (session.primed
+  return session.takeCutOff() + session.apps() + (session.primed
     ? (step == 1 ? "New request: \(task)\n\n" : (trace.last.map { "Last step: \($0)\n\n" } ?? "")) + seen
     : session.context + "Request: \(task)\n\n" + (trace.isEmpty ? "" : "Steps so far:\n\(trace.joined(separator: "\n"))\n\n") + seen)
 }
