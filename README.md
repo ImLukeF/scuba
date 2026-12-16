@@ -5,17 +5,22 @@ It doesn't talk back. It shows what it's doing beside a small indicator at the t
 
 - **Ask or tell.** "What does this error mean?" "Start a new note called Gym."
 - **Part of the screen.** Click the viewfinder in the pill and drag over the part you mean.
+- **Notes on screen.** Ask it to put something on screen and it stays until you ask for it to go, even after a restart.
+  Scuba only adds text of its own when you'd want it, like a choice it can't make for you.
+- **Quick.** It starts working out your request while you're still talking, and runs it the moment you finish.
 - **Stop any time.** Press Escape twice, or just move the mouse while it's acting.
 - **Your choice of brain.** Claude Code, Codex or Antigravity on your own plan, or the Gemini API with your own key.
 
 ## Install
+
+Needs macOS 14 or later and Xcode (or the Swift 6 toolchain).
 
 ```sh
 scripts/build.sh --install
 ```
 
 This builds `Scuba.app` into `/Applications` and links the `scuba` command into `~/.local/bin`. Allow Accessibility
-and Screen Recording when asked. Set `SCUBA_SIGN` to a codesigning identity so macOS keeps those permissions across
+and Screen Recording when asked, and the microphone and speech recognition to talk to it. Set `SCUBA_SIGN` to a codesigning identity so macOS keeps those permissions across
 rebuilds.
 
 ## Engines
@@ -40,3 +45,7 @@ scuba act '{"type":"click_ref","ref":"e12"}'          # act on the refs from the
 ```
 
 `scuba help` lists everything. The command talks to the running app, so it uses the app's permissions.
+
+## Licence
+
+MIT. See [LICENSE](LICENSE).
