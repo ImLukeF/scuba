@@ -7,10 +7,22 @@ struct Config: Codable {
   var engine: String = EngineName.claude.rawValue
   var models: [String: String] = [:]
   var codexEffort: String = "low"
+  var claudeEffort: String = "low"
+
+  init() {}
+
+  /// Settings saved by an older Scuba keep their values; anything new takes its default.
+  init(from decoder: Decoder) throws {
+    let saved = try decoder.container(keyedBy: CodingKeys.self)
+    engine = try saved.decodeIfPresent(String.self, forKey: .engine) ?? engine
+    models = try saved.decodeIfPresent([String: String].self, forKey: .models) ?? models
+    codexEffort = try saved.decodeIfPresent(String.self, forKey: .codexEffort) ?? codexEffort
+    claudeEffort = try saved.decodeIfPresent(String.self, forKey: .claudeEffort) ?? claudeEffort
+  }
 
   static let defaults: [EngineName: String] = [
     .gemini: "gemini-4-hydrogen",
-    .claude: "haiku",
+    .claude: "sonnet",
     .codex: "gpt-6.1-terra",
     .agy: "gemini-4-hydrogen",
   ]

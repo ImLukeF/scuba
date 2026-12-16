@@ -1,7 +1,7 @@
 # Scuba
 
 A quiet helper for your Mac. Tap **Right Option**, say what you want, and Scuba reads the screen and works your apps.
-It doesn't talk back. It shows what it's doing in small cards at the top of the screen.
+It doesn't talk back. It shows what it's doing beside a small indicator at the top of the screen.
 
 - **Ask or tell.** "What does this error mean?" "Start a new note called Gym."
 - **Part of the screen.** Click the viewfinder in the pill and drag over the part you mean.
@@ -22,7 +22,7 @@ rebuilds.
 
 | Engine | Needs | Default model |
 |---|---|---|
-| `claude` (default) | [Claude Code](https://claude.com/claude-code), signed in | `haiku` |
+| `claude` (default) | [Claude Code](https://claude.com/claude-code), signed in | `sonnet` (low effort) |
 | `codex` | Codex CLI, signed in | `gpt-6.1-terra` |
 | `agy` | Antigravity's `agy`, signed in | `gemini-4-hydrogen` |
 | `gemini` | A Gemini API key (`scuba key gemini`, or `GEMINI_API_KEY`) | `gemini-4-hydrogen` |

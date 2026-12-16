@@ -126,7 +126,7 @@ func bringForward(_ app: NSRunningApplication) {
   AXUIElementSetAttributeValue(AXUIElementCreateApplication(app.processIdentifier), kAXFrontmostAttribute as CFString, kCFBooleanTrue)
   if waitUntil(seconds: 0.6, ready: { frontmost()?.processIdentifier == app.processIdentifier }) { return }
   guard !isTakeoverTripped(), !Task.isCancelled else { return }
-  if let url = app.bundleURL { _ = try? OpenTarget.application(url).requestOpen() }
+  if let url = app.bundleURL { _ = try? openThing(url.path) }
 }
 
 // MARK: - Accessibility
@@ -992,7 +992,7 @@ func encodePixelBufferJPEG(_ pixelBuffer: CVPixelBuffer, quality: Double) -> Cap
   return Capture(jpeg: data as Data, width: image.width, height: image.height)
 }
 
-func readScreen(_ args: [String: Any], live: LiveScreen? = nil, region: Region? = nil) throws -> [String: Any] {
+func readScreen(_ args: [String: Any], region: Region? = nil) throws -> [String: Any] {
   let started = DispatchTime.now()
   let exclude = Set((args["excludeWindowIds"] as? [Int] ?? []).map { CGWindowID($0) })
   let includeText = region == nil && ((args["includeText"] as? Bool) ?? true)
@@ -1054,32 +1054,25 @@ func readScreen(_ args: [String: Any], live: LiveScreen? = nil, region: Region? 
   }
   guard let target = chosen else { throw fail("No display found.") }
 
-  // The picture is taken while the tree is walked — or served from a fresh frame in this session.
+  // The picture is taken while the tree is walked.
   var shot: Capture?
   var shotProblem: String?
   var captureMs = 0
-  var fromStream = false
   let captured = DispatchGroup()
   let captureStart = DispatchTime.now()
-  if region == nil, let warm = live?.snapshot(on: target) {
-    shot = warm
-    captureMs = ms(since: captureStart)
-    fromStream = true
-  } else {
-    captured.enter()
-    DispatchQueue.global(qos: .userInteractive).async {
-      defer { captured.leave() }
-      do {
-        if let region {
-          shot = try captureRegion(region, maxSide: maxSide, quality: 0.75, exclude: exclude)
-        } else {
-          shot = try capture(target, maxSide: maxSide, quality: (args["quality"] as? Double) ?? 0.72, exclude: exclude)
-        }
-      } catch {
-        shotProblem = (error as? Failure)?.message ?? error.localizedDescription
+  captured.enter()
+  DispatchQueue.global(qos: .userInteractive).async {
+    defer { captured.leave() }
+    do {
+      if let region {
+        shot = try captureRegion(region, maxSide: maxSide, quality: 0.75, exclude: exclude)
+      } else {
+        shot = try capture(target, maxSide: maxSide, quality: (args["quality"] as? Double) ?? 0.72, exclude: exclude)
       }
-      captureMs = ms(since: captureStart)
+    } catch {
+      shotProblem = (error as? Failure)?.message ?? error.localizedDescription
     }
+    captureMs = ms(since: captureStart)
   }
 
   let axStarted = DispatchTime.now()
@@ -1099,9 +1092,7 @@ func readScreen(_ args: [String: Any], live: LiveScreen? = nil, region: Region? 
       if let window { windowFrame = axFrame(window) }
     }
   }
-  let indexed = region == nil && explicitApp == nil && explicitDisplay == nil
-    ? window.flatMap { live?.contents(for: $0, frame: windowFrame) } : nil
-  let collected = indexed ?? window.map {
+  let collected = window.map {
     collect(window: $0, limit: limit, budget: 0.35, collectText: includeText, maxTextLines: maxTextLines)
   } ?? CollectResult(elements: [], text: [])
   let axMs = ms(since: axStarted)
@@ -1137,7 +1128,7 @@ func readScreen(_ args: [String: Any], live: LiveScreen? = nil, region: Region? 
     out["height"] = shot.height
   }
   if let shotProblem { out["imageError"] = shotProblem }
-  out["timings"] = ["captureMs": captureMs, "axMs": axMs, "totalMs": ms(since: started), "fromStream": fromStream, "indexed": indexed != nil]
+  out["timings"] = ["captureMs": captureMs, "axMs": axMs, "totalMs": ms(since: started)]
   return out
 }
 
@@ -1413,11 +1404,8 @@ func guiStep(_ action: [String: Any], showHud: Bool) throws -> [String: Any] {
     }
     try drag(from: from, to: to)
     return ["done": "dragged"]
-  case "focus_app", "open_folder":
-    let folder = type == "open_folder"
-    let target = try OpenTarget.resolve(action[folder ? "path" : "app"] as? String ?? "", folderOnly: folder)
-    let app = try target.open()
-    return ["done": "opened", "app": appJSON(app), "frontmost": true]
+  case "open":
+    return ["done": try openThing(action["target"] as? String ?? "", with: action["app"] as? String)]
   case "applescript":
     return ["output": try runAppleScript(action["script"] as? String ?? "")]
   case "wait":
@@ -1493,7 +1481,9 @@ func manageWindows(_ args: [String: Any]) throws -> [String: Any] {
     let name = args[key] as? String ?? ""
     if name.isEmpty, key == "app", let app = frontmost() { return app }
     if let app = runningApp(name) { return app }
-    return try OpenTarget.resolve(name).open()
+    _ = try openThing(name)
+    guard let app = runningApp(name) ?? frontmost() else { throw fail("\(name) didn't open.") }
+    return app
   }
   func area(for window: AXUIElement?) -> CGRect {
     if let index = args["display"] as? Int, let d = list.first(where: { $0.index == index }) { return d.visible }

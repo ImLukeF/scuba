@@ -1,4 +1,4 @@
-// The brains Scuba can use. Each one sees a screenshot and some text and answers with text.
+// The brains Scuba can use. Each one sees a screenshot and some text and answers with text, streamed as it comes.
 // Gemini runs on your own API key. Claude, Codex and Antigravity run through their own command-line apps, signed in
 // with your own plans, kept warm between steps so a task doesn't pay their start-up time more than once.
 import Foundation
@@ -7,7 +7,8 @@ protocol Engine: AnyObject {
   /// True when the engine keeps the conversation, so later steps only send what changed.
   var stateful: Bool { get }
   var stepTimeout: TimeInterval { get }
-  func ask(system: String, prompt: String, jpeg: Data, session: String) async throws -> String
+  /// Answers with the full text. `onText` gets each piece as it arrives, so actions can start before the end.
+  func ask(system: String, prompt: String, jpeg: Data, session: String, onText: ((String) -> Void)?) async throws -> String
   func close(session: String)
   /// Starts the engine's app ahead of time, so the first step is quick.
   func warm(system: String)
@@ -84,12 +85,12 @@ final class GeminiEngine: Engine {
   let stateful = false
   let stepTimeout: TimeInterval = 20
 
-  func ask(system: String, prompt: String, jpeg: Data, session: String) async throws -> String {
+  func ask(system: String, prompt: String, jpeg: Data, session: String, onText: ((String) -> Void)?) async throws -> String {
     guard let key = Config.geminiKey() else {
       throw EngineError(message: "Add a Gemini API key: scuba key gemini (or set GEMINI_API_KEY).")
     }
     let model = Config.load().model(for: .gemini)
-    var request = URLRequest(url: URL(string: "https://generativelanguage.googleapis.com/v1beta/models/\(model):generateContent")!)
+    var request = URLRequest(url: URL(string: "https://generativelanguage.googleapis.com/v1beta/models/\(model):streamGenerateContent?alt=sse")!)
     request.httpMethod = "POST"
     request.setValue(key, forHTTPHeaderField: "x-goog-api-key")
     request.setValue("application/json", forHTTPHeaderField: "Content-Type")
@@ -103,18 +104,29 @@ final class GeminiEngine: Engine {
       "generationConfig": ["responseMimeType": "application/json", "temperature": 0.2],
     ]
     request.httpBody = try JSONSerialization.data(withJSONObject: body)
-    let (data, response) = try await URLSession.shared.data(for: request)
-    let json = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any]
+    let (bytes, response) = try await URLSession.shared.bytes(for: request)
     if let status = (response as? HTTPURLResponse)?.statusCode, status >= 300 {
-      let message = (json?["error"] as? [String: Any])?["message"] as? String
-        ?? String(data: data.prefix(300), encoding: .utf8) ?? ""
+      var data = Data()
+      for try await byte in bytes { data.append(byte) }
+      let json = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any]
+      let message = (json?["error"] as? [String: Any])?["message"] as? String ?? String(decoding: data.prefix(300), as: UTF8.self)
       throw EngineError(message: "Gemini (\(model)) \(status): \(message)")
     }
-    if let blocked = (json?["promptFeedback"] as? [String: Any])?["blockReason"] as? String {
-      throw EngineError(message: "Gemini refused the picture: \(blocked)")
+    var text = ""
+    for try await line in bytes.lines {
+      guard line.hasPrefix("data:"),
+        let json = (try? JSONSerialization.jsonObject(with: Data(line.dropFirst(5).utf8))) as? [String: Any]
+      else { continue }
+      if let blocked = (json["promptFeedback"] as? [String: Any])?["blockReason"] as? String {
+        throw EngineError(message: "Gemini refused the picture: \(blocked)")
+      }
+      let parts = (((json["candidates"] as? [[String: Any]])?.first?["content"] as? [String: Any])?["parts"] as? [[String: Any]]) ?? []
+      let piece = parts.compactMap { $0["text"] as? String }.joined()
+      if !piece.isEmpty {
+        text += piece
+        onText?(piece)
+      }
     }
-    let parts = (((json?["candidates"] as? [[String: Any]])?.first?["content"] as? [String: Any])?["parts"] as? [[String: Any]]) ?? []
-    let text = parts.compactMap { $0["text"] as? String }.joined()
     if text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { throw EngineError(message: "Gemini gave an empty answer.") }
     return text
   }
@@ -278,6 +290,8 @@ final class RPC {
 
 /// A turn that finishes when the engine says so, collecting its text on the way. It may finish before anyone waits.
 final class Turn {
+  /// Each piece of text as it arrives.
+  var onText: ((String) -> Void)?
   private var continuation: CheckedContinuation<String, Error>?
   private var outcome: Result<String, Error>?
   private let lock = NSLock()
@@ -320,8 +334,10 @@ final class Turn {
 
   func append(_ more: String) {
     lock.lock()
-    collected += more
+    let open = outcome == nil
+    if open { collected += more }
     lock.unlock()
+    if open && !more.isEmpty { onText?(more) }
   }
 }
 
@@ -337,9 +353,9 @@ final class ClaudeEngine: Engine, Stoppable {
 
   private func start(system: String) throws -> LineProcess {
     let model = Config.load().model(for: .claude)
-    let effort = model == "haiku" || model.hasPrefix("claude-haiku-5-") ? ["--effort", "low"] : []
+    let effort = ["--effort", Config.load().claudeEffort]
     let process = try LineProcess("claude", [
-      "-p", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose",
+      "-p", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose", "--include-partial-messages",
       "--model", model, "--tools", "", "--strict-mcp-config", "--no-session-persistence",
       "--disable-slash-commands", "--setting-sources", "", "--system-prompt", system,
     ] + effort, name: "Claude Code")
@@ -349,11 +365,19 @@ final class ClaudeEngine: Engine, Stoppable {
       self.lock.lock()
       let turn = self.turns[id]
       self.lock.unlock()
-      guard let turn, message["type"] as? String == "result" else { return }
+      guard let turn else { return }
+      if message["type"] as? String == "stream_event", let event = message["event"] as? [String: Any],
+        event["type"] as? String == "content_block_delta", let delta = event["delta"] as? [String: Any],
+        delta["type"] as? String == "text_delta", let piece = delta["text"] as? String
+      {
+        turn.append(piece)
+        return
+      }
+      guard message["type"] as? String == "result" else { return }
       if message["is_error"] as? Bool == true {
         turn.finish(error: message["result"] as? String ?? "Claude stopped with an error.")
       } else {
-        turn.append(message["result"] as? String ?? "")
+        if turn.text.isEmpty { turn.append(message["result"] as? String ?? "") }
         turn.finish()
       }
     }
@@ -372,7 +396,7 @@ final class ClaudeEngine: Engine, Stoppable {
     if standby == nil || standby!.0.closed || standby!.1 != system { standby = (try? start(system: system)).map { ($0, system) } }
   }
 
-  func ask(system: String, prompt: String, jpeg: Data, session: String) async throws -> String {
+  func ask(system: String, prompt: String, jpeg: Data, session: String, onText: ((String) -> Void)?) async throws -> String {
     lock.lock()
     var entry = sessions[session]
     if entry == nil || entry!.0.closed {
@@ -385,6 +409,7 @@ final class ClaudeEngine: Engine, Stoppable {
     if entry == nil || entry!.0.closed { entry = (try start(system: system), system) }
     let process = entry!.0
     let turn = Turn()
+    turn.onText = onText
     lock.lock()
     sessions[session] = entry
     turns[ObjectIdentifier(process)] = turn
@@ -501,7 +526,7 @@ final class CodexEngine: Engine, Stoppable {
     Task { _ = try? await connect() }
   }
 
-  func ask(system: String, prompt: String, jpeg: Data, session: String) async throws -> String {
+  func ask(system: String, prompt: String, jpeg: Data, session: String, onText: ((String) -> Void)?) async throws -> String {
     let rpc = try await connect()
     lock.lock()
     var thread = threads[session]
@@ -522,6 +547,7 @@ final class CodexEngine: Engine, Stoppable {
       lock.unlock()
     }
     let turn = Turn()
+    turn.onText = onText
     lock.lock()
     turns[thread!] = turn
     lock.unlock()
@@ -633,7 +659,7 @@ final class AgyEngine: Engine, Stoppable {
     return id
   }
 
-  func ask(system: String, prompt: String, jpeg: Data, session: String) async throws -> String {
+  func ask(system: String, prompt: String, jpeg: Data, session: String, onText: ((String) -> Void)?) async throws -> String {
     let rpc = try await connect()
     lock.lock()
     var id = sessions[session]
@@ -645,6 +671,7 @@ final class AgyEngine: Engine, Stoppable {
       lock.unlock()
     }
     let turn = Turn()
+    turn.onText = onText
     lock.lock()
     turns[id!] = turn
     lock.unlock()

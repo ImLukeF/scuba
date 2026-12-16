@@ -40,7 +40,6 @@ final class Model: ObservableObject {
     self.listener.onWords = { [weak self] words in
       guard let self, self.listening else { return }
       self.hasSpeech = !words.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-      if self.region == nil { self.session?.preview(words) }
       if self.phase == .listening { self.scheduleClose(after: self.idleSeconds) }
     }
     self.listener.onEnd = { [weak self] words in self?.heard(words) }
@@ -72,7 +71,6 @@ final class Model: ObservableObject {
     timer?.invalidate()
     if phase != .listening && phase != .typing { region = selection }
     stopVoice()
-    if !voice { session?.pauseCapture() }
     changeEngine()
     if session == nil { session = makeSession(engineName) }
     placedCards = []
@@ -82,7 +80,6 @@ final class Model: ObservableObject {
     listening = voice
     show?()
     if voice {
-      if region == nil { session?.prepareVoice() }
       scheduleClose(after: idleSeconds)
       listener.start()
     }
@@ -219,7 +216,6 @@ final class Model: ObservableObject {
       placedCards = []
       status = "Stopping"
       work.cancel()
-      session?.pauseCapture()
       tripTakeover(reason: "escape")
     } else {
       close()

@@ -1,0 +1,31 @@
+// Opening things the way macOS does: an app by name or bundle id, a file or folder, or a web address. It's `open`,
+// so an app that's already running comes forward and reopens a window if it has none, just like clicking it in the Dock.
+import Foundation
+
+/// Opens `target` (optionally in `app`) and returns what macOS said, or throws its error.
+func openThing(_ target: String, with app: String? = nil) throws -> String {
+  let target = target.trimmingCharacters(in: .whitespacesAndNewlines)
+  guard !target.isEmpty else { throw fail("Say what to open.") }
+  let expanded = target.hasPrefix("~") ? (target as NSString).expandingTildeInPath : target
+  let isPath = expanded.hasPrefix("/")
+  let isAddress = target.contains("://") || target.hasPrefix("mailto:")
+  var arguments: [String] = []
+  if let app, !app.isEmpty { arguments += app.contains(".") && !app.contains(" ") ? ["-b", app] : ["-a", app] }
+  if isPath || isAddress { arguments.append(expanded) }
+  else if arguments.isEmpty { arguments += target.contains(".") && !target.contains(" ") && !target.hasSuffix(".app") ? ["-b", target] : ["-a", target] }
+  else { throw fail("Give a path or web address to open in \(app ?? "").") }
+  let process = Process()
+  process.executableURL = URL(fileURLWithPath: "/usr/bin/open")
+  process.arguments = arguments
+  let errors = Pipe()
+  process.standardError = errors
+  process.standardOutput = FileHandle.nullDevice
+  try process.run()
+  process.waitUntilExit()
+  guard process.terminationStatus == 0 else {
+    let message = String(data: errors.fileHandleForReading.readDataToEndOfFile(), encoding: .utf8)?
+      .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+    throw fail(message.isEmpty ? "macOS couldn't open \(target)." : message)
+  }
+  return "opened \(target)"
+}
