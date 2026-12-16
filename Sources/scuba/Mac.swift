@@ -1329,6 +1329,7 @@ func pressKey(_ combo: String) throws {
   }
   guard let key else { throw fail("No key in \(combo).") }
   if padCodes.values.contains(key) { flags.insert(.maskNumericPad) }
+  if key == keyCodes["return"], flags.isEmpty { awaitTyped() }
   holding(flags) {
     for isDown in [true, false] {
       let event = CGEvent(keyboardEventSource: source, virtualKey: key, keyDown: isDown)
@@ -1379,10 +1380,19 @@ func typeText(_ text: String, submit: Bool) throws {
     }
     usleep(1_500)
   }
-  if submit {
-    usleep(40_000)
-    try pressKey("return")
-  }
+  if !text.isEmpty { takenIn = Date().addingTimeInterval(text.contains(" ") ? 0.4 : 0.15) }
+  if submit { try pressKey("return") }
+}
+
+/// When a field has taken in the last thing typed: sooner for a word than for a sentence.
+private var takenIn: Date?
+
+/// Return straight after typing gives the field a moment to take in the words first: a date it reads out of them, or a
+/// suggestion it's looking up, is lost otherwise.
+private func awaitTyped() {
+  guard let left = takenIn?.timeIntervalSinceNow else { return }
+  takenIn = nil
+  if left > 0 { usleep(UInt32(left * 1_000_000)) }
 }
 
 /// What had the keyboard before the last click or key press, and how long that may take to move it.
