@@ -1,48 +1,40 @@
 import SwiftUI
 
-/// A small floating target even when Scuba isn't taking input.
-private struct ScubaMark: View {
+/// Scuba's mark: deep water with bubbles rising. The bubbles drift up while it listens or works.
+struct ScubaMark: View {
   let active: Bool
   @Environment(\.accessibilityReduceMotion) private var reduceMotion
-  @State private var breathing = false
 
   var body: some View {
-    ZStack {
-      Flower()
-        .fill(LinearGradient(colors: [Color(red: 0.01, green: 0.78, blue: 0.87),
-                                      Color(red: 0, green: 0.39, blue: 0.89)],
-                             startPoint: .topLeading, endPoint: .bottomTrailing))
-        .overlay(Flower().stroke(.white.opacity(0.44), lineWidth: 1.2))
-        .shadow(color: .cyan.opacity(active ? 0.45 : 0.2), radius: 3)
-        .shadow(color: .black.opacity(0.16), radius: 2, y: 1)
-      Image(systemName: "location.north.fill")
-        .resizable().scaledToFit()
-        .rotationEffect(.degrees(-45))
-        .scaleEffect(0.43)
-        .foregroundStyle(Color(red: 0.06, green: 0.16, blue: 0.36))
+    TimelineView(.animation(paused: !active || reduceMotion)) { time in
+      let moving = active && !reduceMotion
+      let rise = moving ? time.date.timeIntervalSinceReferenceDate.truncatingRemainder(dividingBy: 2.4) / 2.4 : 0
+      GeometryReader { box in
+        let side = min(box.size.width, box.size.height)
+        ZStack {
+          Circle()
+            .fill(LinearGradient(colors: [Color(red: 0.16, green: 0.62, blue: 0.72),
+                                          Color(red: 0.03, green: 0.18, blue: 0.33)],
+                                 startPoint: .top, endPoint: .bottom))
+            .overlay(Circle().strokeBorder(.white.opacity(0.35), lineWidth: 1))
+          ForEach(Array(Self.bubbles.enumerated()), id: \.offset) { _, bubble in
+            let y = (bubble.y - rise + 1).truncatingRemainder(dividingBy: 1)
+            Circle()
+              .strokeBorder(.white.opacity(0.95), lineWidth: max(1, side * 0.045))
+              .frame(width: side * bubble.size, height: side * bubble.size)
+              .position(x: side * bubble.x, y: side * (0.2 + y * 0.62))
+              .opacity(moving ? min(1, y * 5, (1 - y) * 5) : 1)
+          }
+        }
+        .frame(width: side, height: side)
+      }
     }
-    .scaleEffect(active && !reduceMotion && breathing ? 0.92 : 1)
-    .animation(active && !reduceMotion ? .easeInOut(duration: 0.85).repeatForever(autoreverses: true) : nil,
-               value: breathing)
-    .onAppear { breathing = active }
-    .onChange(of: active) { _, running in breathing = running }
+    .shadow(color: .black.opacity(0.18), radius: 2, y: 1)
   }
 
-  private struct Flower: Shape {
-    func path(in rect: CGRect) -> Path {
-      var path = Path()
-      let radius = min(rect.width, rect.height) / 2
-      for i in 0..<120 {
-        let angle = Double(i) * .pi / 60
-        let lobe = 6 * angle + 1.6
-        let r = radius * (0.922 + 0.092 * cos(lobe) - 0.017 * cos(2 * lobe))
-        let point = CGPoint(x: rect.midX + r * cos(angle), y: rect.midY + r * sin(angle))
-        if i == 0 { path.move(to: point) } else { path.addLine(to: point) }
-      }
-      path.closeSubpath()
-      return path
-    }
-  }
+  private static let bubbles: [(x: Double, y: Double, size: Double)] = [
+    (0.42, 0.78, 0.30), (0.60, 0.45, 0.21), (0.46, 0.18, 0.14),
+  ]
 }
 
 struct Overlay: View {
