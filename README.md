@@ -8,6 +8,11 @@ It doesn't talk back. It shows what it's doing beside a small indicator at the t
 - **Notes on screen.** Ask it to put something on screen and it stays until you ask for it to go, even after a restart.
   Scuba only adds text of its own when you'd want it, like a choice it can't make for you.
 - **Quick.** It starts working out your request while you're still talking, and runs it the moment you finish.
+- **Colour-coded.** "Colour in each day on this chart." It puts see-through labelled boxes over what's there.
+- **Pictures and recordings.** "Put a picture of this chart in a reply to Leah." It takes just the part you mean.
+- **The camera.** "Look at this recipe." Hold it up and Scuba reads it. The photo goes to your chosen brain and isn't kept.
+- **Long jobs.** It can work through 3D, design and editing apps a stage at a time, for up to 20 minutes.
+- **Terminals are locked.** Scuba can't open or type in one unless you ask for it by name.
 - **Stop any time.** Press Escape twice, or just move the mouse while it's acting.
 - **Your choice of brain.** Claude Code, Codex or Antigravity on your own plan, or the Gemini API with your own key.
 
@@ -23,7 +28,8 @@ scripts/build.sh --install
 ```
 
 This builds `Scuba.app` into `/Applications` and links the `scuba` command into `~/.local/bin`. Allow Accessibility
-and Screen Recording when asked, and the microphone and speech recognition to talk to it. Set `SCUBA_SIGN` to a codesigning identity so macOS keeps those permissions across
+and Screen Recording when asked, and the microphone and speech recognition to talk to it. It asks for the camera only
+the first time you have it look at something. Set `SCUBA_SIGN` to a codesigning identity so macOS keeps those permissions across
 rebuilds.
 
 ## Engines
@@ -57,8 +63,12 @@ Scuba take it, and prints the score.
 `python3 bench/suite.py` runs real Mac jobs (a reminder, Finder work, a PDF export, a web form and more), checks each
 one really happened, times it, counts Scuba's looks against the fewest needed, and tidies up. `--runs 3` takes medians.
 
+`--hard` runs longer work: 3D modelling, animation and rendering, changing code, marking up a chart, and replying to an
+email with a picture or a recording.
+
 `--race` runs ten of them, five that can be scripted and five that need the screen, on a clock that stops when the job
-is really done. `--race --by <name>` puts each request on the clipboard for another app, or you, to do the same jobs.
+is really done. `--race --by <name>` puts each request on the clipboard for another app, or you, to do the same jobs. `--command 'other do {request}' --name other` has another command-line
+agent do them.
 
 ## Licence
 
