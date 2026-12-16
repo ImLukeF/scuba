@@ -203,11 +203,11 @@ func waitFor(_ action: [String: Any]) throws -> String {
       read = Date()
     }
     // It may say something else when it's done, or have gone wrong, so a still screen is worth another look.
-    stuck = Pulse.current?.still(for: 8) == true
+    stuck = Pulse.current?.still(for: 4) == true
     return stuck
   }
   guard ready, !stuck else {
-    throw fail("\"\(text)\" didn't show up\(stuck ? ", and the screen has been still for 8s: check whether it's done, or wait again" : "").")
+    throw fail("\"\(text)\" didn't show up\(stuck ? ", and the screen has been still for 4s: check whether it's done, or wait again" : "").")
   }
   return "ready"
 }

@@ -119,6 +119,8 @@ final class ActionRunner {
   private var started = 0
   private var finished = 0
   private(set) var failure: (index: Int, message: String)?
+  /// What actions reported that the screen might not show: where a picture was saved, how long a change took.
+  private(set) var said: [String] = []
   /// The last action to run should have shown on screen.
   private(set) var shows = false
   private var waiters: [CheckedContinuation<Void, Never>] = []
@@ -128,6 +130,7 @@ final class ActionRunner {
 
   /// Actions that change what's on screen whenever they work. Even a silent shortcut flashes its menu.
   private let showing: Set<String> = ["click", "click_ref", "click_text", "type", "paste", "fill", "pick", "drag", "key"]
+  private let telling: Set<String> = ["snap", "record", "wait_for_change"]
   /// What the user has asked for, in their words.
   private let asked: [String]
 
@@ -150,7 +153,8 @@ final class ActionRunner {
           if type != "wait" { Pulse.current?.act() }
           do {
             try guardTerminals(action, asked: asked)
-            _ = try guiAction(["actions": [action], "hud": true])
+            let results = try guiAction(["actions": [action], "hud": true])["results"] as? [[String: Any]]
+            if telling.contains(type), let done = results?.first?["done"] as? String { lock.withLock { said.append(done) } }
           } catch {
             let message = (error as? Failure)?.message ?? error.localizedDescription
             lock.withLock { if failure == nil { failure = (index, message) } }
@@ -288,7 +292,9 @@ func stepPrompt(_ task: String, step: Int, of last: Int = maxSteps, screen: [Str
 private let checkWork = "You said that finishes it. This is the screen now. Start with one line, \"saw\" and then what on "
   + "screen shows it worked, with the date, name or amount you can read there. If that matches the request, reply done and "
   + "nothing else. If you can't see it, go and look where it would be before you do any of it again: it may have worked out "
-  + "of sight. If it's wrong, put it right. If one more try doesn't, answer with what didn't happen"
+  + "of sight. Something that moves or plays has to be seen at more than one moment before you know it's right. If it's wrong, "
+  + "put it right. If one more try doesn't, answer with what didn't happen"
+
 /// How many more steps it then has to see that, or put it right: as many again as the job took, within reason.
 private func checkSteps(after step: Int) -> Int { min(max(step, 4), 12) }
 
@@ -419,6 +425,7 @@ private func runSteps(
     let ran = reader.commands.prefix(failed?.0 ?? reader.commands.count)
     var check = ""
     var line = "\(step). " + (ran.isEmpty ? "Nothing ran" : "Ran " + ran.joined(separator: " · "))
+    if !runner.said.isEmpty { line += ". It reported: " + runner.said.joined(separator: "; ") }
     if let (index, message) = failed {
       line += ". Then \"\(reader.commands[index])\" failed, and nothing after it ran: \(message)"
       failures += 1
