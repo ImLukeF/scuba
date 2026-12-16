@@ -62,6 +62,16 @@ struct SessionTests {
     Issue.record("Task never finished")
   }
 
+  @Test func aRequestForAnotherEngineGetsThatEngine() async throws {
+    var made: [EngineName] = []
+    let model = Model(listener: SpeechStub()) { made.append($0); return SessionStub() }
+    #expect(model.startFresh(.claude))
+    _ = await model.start("One", name: .claude, app: nil, selection: nil)?.value
+    try await settle(model)
+    _ = await model.start("Two", name: .codex, app: nil, selection: nil)?.value
+    #expect(made == [.claude, .codex])
+  }
+
   @Test func noExecutionForDraftOrCancelledSpeech() async throws {
     let speech = SpeechStub()
     let session = SessionStub()

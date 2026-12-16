@@ -68,7 +68,8 @@ final class Server {
     case "ping":
       reply(["ok": true])
     case "fresh":
-      guard onMain({ MainActor.assumeIsolated { model.startFresh() } }) else { throw fail("Scuba is busy.") }
+      let name = (request["engine"] as? String).flatMap(EngineName.init(rawValue:))
+      guard onMain({ MainActor.assumeIsolated { model.startFresh(name) } }) else { throw fail("Scuba is busy.") }
       reply(["ok": true])
     case "screen":
       let screen = try readScreenNow(app: request["app"] as? String, region: region(request["region"]), exclude: overlayWindowIDs())

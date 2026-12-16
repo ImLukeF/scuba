@@ -616,7 +616,7 @@ def race(job, request, by, engine):
 def one(job, engine, by=None):
     """Runs one job. Scuba starts each with a new conversation, so it can't lean on the last."""
     if by in (None, "scuba"):
-        subprocess.run(["scuba", "fresh"])
+        subprocess.run(["scuba", "fresh"] + (["--engine", engine] if engine else []))
     open_before = {app: running(app) for app in job.apps}
     if job.setup:
         job.setup()

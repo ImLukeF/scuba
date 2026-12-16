@@ -8,7 +8,7 @@ Scuba: a quiet helper that reads your Mac's screen and works its apps. Press Con
   scuba do "<request>" [--engine gemini|claude|codex|agy] [--app <App>] [--region x,y,w,h] [--timings]
         Do something, or answer a question about the screen. Prints what it's doing, then the result,
         and with --timings how long each step spent looking, waiting for the engine and acting.
-  scuba fresh
+  scuba fresh [--engine gemini|claude|codex|agy]
         Forget earlier requests and start a new conversation.
   scuba screen [--app <App>] [--region x,y,w,h] [--image <file.jpg>]
         Print the front window's controls (refs like e12) and visible text, and save a screenshot.

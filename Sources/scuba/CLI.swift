@@ -55,7 +55,9 @@ enum CLI {
         else { print("Done.") }
       }
     case "fresh":
-      return send(["cmd": "fresh"]) { _ in }
+      var request: [String: Any] = ["cmd": "fresh"]
+      if let name = option("--engine", rest) { request["engine"] = name }
+      return send(request) { _ in }
     case "do", "ask":
       let words = rest.prefix { !$0.hasPrefix("--") }.joined(separator: " ")
       guard !words.isEmpty else { return problem("scuba do \"<request>\"") }

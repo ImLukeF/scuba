@@ -31,6 +31,7 @@ final class Model: ObservableObject {
   private let freshSeconds: TimeInterval
   /// Kept warm between requests, whether they come from the pill or the command line, so none pays start-up time.
   private var session: TaskSession?
+  private var sessionEngine: EngineName?
   private var freshTimer: Timer?
   private var engineName = Config.load().engineName
   private var work: Task<Outcome, Never>?
@@ -82,7 +83,7 @@ final class Model: ObservableObject {
     if phase != .listening && phase != .typing { region = selection }
     stopVoice()
     changeEngine()
-    if session == nil { session = makeSession(engineName) }
+    if session == nil { begin(engineName) }
     answer = nil
     status = voice ? "Listening" : ""
     phase = voice ? .listening : .typing
@@ -96,15 +97,20 @@ final class Model: ObservableObject {
 
   /// Starts the engine at launch so the first request doesn't wait for it.
   func warmUp() {
-    if session == nil { session = makeSession(engineName) }
+    if session == nil { begin(engineName) }
   }
 
   /// Forgets earlier requests and starts a new conversation. False while a request is running.
-  func startFresh() -> Bool {
+  func startFresh(_ name: EngineName? = nil) -> Bool {
     guard work == nil else { return false }
     endSession()
-    session = makeSession(engineName)
+    begin(name ?? engineName)
     return true
+  }
+
+  private func begin(_ name: EngineName) {
+    sessionEngine = name
+    session = makeSession(name)
   }
 
   func changeEngine() {
@@ -112,7 +118,7 @@ final class Model: ObservableObject {
     guard selected != engineName else { return }
     if phase == .working { escape() } else { endSession() }
     engineName = selected
-    if phase == .listening || phase == .typing { session = makeSession(selected) }
+    if phase == .listening || phase == .typing { begin(selected) }
   }
 
   func submit(_ text: String) {
@@ -135,7 +141,8 @@ final class Model: ObservableObject {
              report: ((String) -> Void)? = nil) -> Task<Outcome, Never>? {
     guard work == nil, phase != .picking else { return nil }
     if report != nil { guard phase == .idle || phase == .done else { return nil } }
-    if session == nil { session = makeSession(name) }
+    if session != nil, sessionEngine != name { endSession() }
+    if session == nil { begin(name) }
     freshTimer?.invalidate()
     guard let active = session else { return nil }
     timer?.invalidate()
