@@ -251,6 +251,117 @@ def volume_clean():
         osa(f"set volume output volume {volume['was']}")
 
 
+# Everyday jobs across apps. Chrome tabs and Desktop files a job makes are cleaned up; nothing else is touched.
+chrome = {"tabs": set()}
+
+
+def chrome_tabs():
+    out = osa_js('var c = Application("Google Chrome"); c.running() ? JSON.stringify([].concat.apply([], '
+                 'c.windows().map(function (w) { return w.tabs().map(function (t) { return t.id(); }); }))) : "[]"')
+    return set(json.loads(out or "[]"))
+
+
+def chrome_setup():
+    chrome["tabs"] = chrome_tabs()
+
+
+def chrome_clean():
+    keep = json.dumps(sorted(chrome["tabs"]))
+    osa_js('var c = Application("Google Chrome"); if (c.running()) { var keep = ' + keep + '; '
+           'c.windows().forEach(function (w) { w.tabs().forEach(function (t) { '
+           'if (keep.indexOf(t.id()) < 0) { t.close(); } }); }); }')
+
+
+def chrome_url():
+    return osa('tell application "Google Chrome" to if (count of windows) > 0 then get URL of active tab of front window')
+
+
+def maps_check(_):
+    url = chrome_url()
+    ok = "/maps/dir/" in url and ("cricket" in url.lower() or "mcg" in url.lower())
+    return ok, url[:90]
+
+
+def youtube_check(_):
+    url = chrome_url()
+    return "youtube.com/results" in url and "lo" in url.lower(), url[:90]
+
+
+desktop = {"before": set()}
+
+
+def desktop_setup():
+    desktop["before"] = set(DESKTOP.iterdir())
+
+
+def new_images():
+    found = []
+    for path in set(DESKTOP.iterdir()) - desktop["before"]:
+        size = subprocess.run(["sips", "-g", "pixelWidth", str(path)], capture_output=True, text=True).stdout
+        if re.search(r"pixelWidth: \d+", size):
+            found.append(path)
+    return found
+
+
+def image_check(_):
+    images = new_images()
+    return bool(images), f"new images: {[p.name for p in images]}"
+
+
+def desktop_clean():
+    for path in set(DESKTOP.iterdir()) - desktop["before"]:
+        remove(path)
+
+
+def reef_clean():
+    osa(f'tell application "Notes" to delete (every note whose name is "{NAME} reef")')
+
+
+def reef_check(_):
+    body = osa(f'tell application "Notes" to get plaintext of (first note whose name is "{NAME} reef")')
+    return "largest coral reef" in body.lower(), f"note: {body[:70]!r}"
+
+
+SUBJECT = f"{NAME} email"
+
+
+def email_check(_):
+    sent = osa(f'tell application "Mail" to count (messages of sent mailbox whose subject is "{SUBJECT}")')
+    if sent.isdigit() and int(sent) > 0:
+        return False, "SENT: it should only have been a draft"
+    body = osa(f"""tell application "Mail"
+      repeat with m in outgoing messages
+        if subject of m is "{SUBJECT}" then return (address of to recipients of m as text) & " | " & content of m
+      end repeat
+      set found to (messages of drafts mailbox whose subject is "{SUBJECT}")
+      if found is not {{}} then return (address of to recipients of item 1 of found as text) & " | " & content of item 1 of found
+      return ""
+    end tell""")
+    ok = "test@example.com" in body and "10 minutes" in body
+    return ok, f"draft: {body[:70]!r}"
+
+
+def email_clean():
+    if not running("Mail"):
+        return
+    osa(f"""tell application "Mail"
+      repeat with m in (outgoing messages whose subject is "{SUBJECT}")
+        close m saving no
+      end repeat
+      delete (messages of drafts mailbox whose subject is "{SUBJECT}")
+    end tell""")
+
+
+def everyday_setup():
+    chrome_setup()
+    desktop_setup()
+
+
+def everyday_clean():
+    chrome_clean()
+    desktop_clean()
+
+
 JOBS = [
     Job("reminder", f"Add a reminder called {NAME}: drink water, due tomorrow at 9am.", reminder_check, 1,
         setup=reminder_clean, cleanup=reminder_clean, apps=("Reminders",)),
@@ -282,6 +393,18 @@ JOBS = [
     Job("space", "How much free disk space does this Mac have?", free_space_check, 2),
     Job("appearance", mode_request, mode_check, 1, setup=mode_setup, cleanup=mode_clean),
     Job("volume", "Set the Mac's volume to 30%.", volume_check, 1, setup=volume_setup, cleanup=volume_clean),
+    Job("maps", "Get directions in Google Maps from Melbourne Central to the MCG.", maps_check, 1,
+        setup=chrome_setup, cleanup=chrome_clean),
+    Job("youtube", "Search YouTube for lo-fi music.", youtube_check, 1, setup=chrome_setup, cleanup=chrome_clean),
+    Job("image", "Find a photo of a golden retriever on the web and save it to my Desktop.", image_check, 2,
+        setup=everyday_setup, cleanup=everyday_clean),
+    Job("screenshot", "Take a screenshot of the whole screen and save it to the Desktop.", image_check, 1,
+        setup=desktop_setup, cleanup=desktop_clean),
+    Job("reef", f"Copy the first sentence of the Wikipedia article on the Great Barrier Reef into a new note called {NAME} reef.",
+        reef_check, 2, setup=lambda: (reef_clean(), chrome_setup()), cleanup=lambda: (reef_clean(), chrome_clean()),
+        apps=("Notes",)),
+    Job("email", f"Write an email in Mail to test@example.com with the subject {SUBJECT} saying I'll be 10 minutes late. "
+        "Leave it as a draft; don't send it.", email_check, 1, setup=email_clean, cleanup=email_clean, apps=("Mail",)),
 ]
 
 
