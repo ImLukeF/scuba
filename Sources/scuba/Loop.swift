@@ -65,6 +65,8 @@ delete, up/down/left/right, home/end, pageup/pagedown or f1-f12
 - {"type":"set_value","ref":"e5","text":"..."} fill a text field directly
 - {"type":"scroll","x":640,"y":400,"dy":500} positive dy scrolls down
 - {"type":"drag","x":100,"y":200,"toX":400,"toY":200}
+- {"type":"applescript","script":"..."} anything an app's scripting does better than clicking. Set done false when you \
+need its output; it comes back next turn
 - {"type":"click_text","text":"New Folder"} click the control with that label once it's on screen (waits up to 3s). \
 Use it after the screen changes, when you know what the next control will say.
 - {"type":"wait_for","app":"Notes"} or {"type":"wait_for","text":"Inbox"} wait (up to 5s) until the app is in front or \
@@ -333,6 +335,7 @@ func said(_ action: [String: Any]) -> String {
   case "key": return "Pressing \(action["combo"] as? String ?? "")"
   case "scroll": return "Scrolling"
   case "drag": return "Dragging"
+  case "applescript": return "Running a script"
   case "open": return "Opening \(action["target"] as? String ?? "")"
   case "click_text": return "Clicking \"\(String((action["text"] as? String ?? "").prefix(40)))\""
   case "wait_for": return "Waiting for \((action["app"] ?? action["text"]) as? String ?? "the screen")"

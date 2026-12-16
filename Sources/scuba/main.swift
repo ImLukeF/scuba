@@ -14,7 +14,7 @@ Scuba: a quiet helper that reads your Mac's screen and works its apps. Press Con
         Act with refs from the last `scuba screen`, e.g. '{"type":"click_ref","ref":"e12"}'
         or '[{"type":"key","combo":"cmd+n"},{"type":"type","text":"water","submit":true}]'.
         Types: open (target: app, path or web address), key, type, click_ref, click (x,y in the last screenshot's pixels),
-        set_value, scroll, drag, wait, click_text (text), wait_for (app or text),
+        set_value, scroll, drag, applescript, wait, click_text (text), wait_for (app or text),
         wait_for_change (x,y,w,h, seconds), watch (x,y,w,h, seconds).
   scuba engine [gemini|claude|codex|agy]   Show or choose the engine.
   scuba model <engine> <model>             Choose an engine's model.
