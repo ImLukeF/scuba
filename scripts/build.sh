@@ -32,6 +32,7 @@ cat > "$app/Contents/Info.plist" <<PLIST
   <key>CFBundleVersion</key><string>$version</string>
   <key>LSMinimumSystemVersion</key><string>14.0</string>
   <key>LSUIElement</key><true/>
+  <key>NSCameraUsageDescription</key><string>Scuba looks through the camera when you ask it to look at something you're showing it.</string>
   <key>NSMicrophoneUsageDescription</key><string>Scuba listens when you press Control+Space, so you can ask out loud.</string>
   <key>NSSpeechRecognitionUsageDescription</key><string>Scuba turns what you say into words on this Mac.</string>
 </dict>

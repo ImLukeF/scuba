@@ -122,23 +122,12 @@ final class ScreenWatcher: NSObject, SCStreamOutput, @unchecked Sendable {
   }
 }
 
-/// The part of the screen an action names in screenshot pixels (x, y, w, h), or the whole screen it last looked at.
-private func watchedArea(_ action: [String: Any]) throws -> CGRect {
-  guard let shot = currentLastShot() else { throw fail("Look at the screen first, so Scuba knows where to watch.") }
-  let number = { (key: String) in (action[key] as? NSNumber)?.doubleValue }
-  guard let x = number("x"), let y = number("y"), let w = number("w"), let h = number("h"), w > 0, h > 0 else {
-    return shot.display
-  }
-  let from = try toScreen(x, y), to = try toScreen(x + w, y + h)
-  return CGRect(x: from.x, y: from.y, width: to.x - from.x, height: to.y - from.y)
-}
-
 private func seconds(_ action: [String: Any], default value: Double, most: Double) -> Double {
   min(max((action["seconds"] as? NSNumber)?.doubleValue ?? value, 0.2), most)
 }
 
 /// Waits up to `limit` seconds for `ready`, giving up early if the user takes over.
-private func hold(_ limit: Double, until ready: DispatchSemaphore) -> Bool {
+func hold(_ limit: Double, until ready: DispatchSemaphore) -> Bool {
   let end = Date().addingTimeInterval(limit)
   while Date() < end {
     if isTakeoverTripped() { return false }
@@ -152,7 +141,7 @@ func watch(_ action: [String: Any]) throws -> String {
   let limit = seconds(action, default: 5, most: 20)
   let lock = NSLock()
   var kept: [Frame] = []
-  let watcher = try ScreenWatcher(area: watchedArea(action), maxSide: 480) { frame in
+  let watcher = try ScreenWatcher(area: area(action), maxSide: 480) { frame in
     lock.withLock {
       if let last = kept.last, !changed(last, frame) { return }
       if kept.count < 120 { kept.append(frame) }
@@ -162,19 +151,21 @@ func watch(_ action: [String: Any]) throws -> String {
   _ = hold(limit, until: DispatchSemaphore(value: 0))
   watcher.stop()
   let frames = lock.withLock { kept }
-  Watched.shared.keep(frames, since: start)
+  if let sheet = contactSheet(frames, since: start) {
+    ExtraPictures.shared.add(sheet, "the \(frames.count) different moments you watched, in order, numbered with the time since watching began")
+  }
   return "Watched \(String(format: "%.1f", limit))s and saw \(frames.count) different frames; they're in the next picture."
 }
 
 /// Waits for part of the screen to change, once it has settled after whatever came before.
 func waitForChange(_ action: [String: Any]) throws -> String {
-  let limit = seconds(action, default: 10, most: 30)
+  let limit = seconds(action, default: 10, most: 600)
   let lock = NSLock()
   var latest: Frame?
   var base: Frame?
   var changedAt: TimeInterval?
   let ready = DispatchSemaphore(value: 0)
-  let watcher = try ScreenWatcher(area: watchedArea(action), maxSide: 640) { frame in
+  let watcher = try ScreenWatcher(area: area(action), maxSide: 640) { frame in
     lock.withLock {
       latest = frame
       guard changedAt == nil, let first = base, changed(first, frame) else { return }
@@ -280,28 +271,6 @@ final class Pulse: @unchecked Sendable {
       usleep(8_000)
     }
     return true
-  }
-}
-
-/// The frames the last `watch` saw, waiting for the engine's next look.
-final class Watched: @unchecked Sendable {
-  static let shared = Watched()
-  private let lock = NSLock()
-  private var sheet: (jpeg: Data, count: Int)?
-
-  func keep(_ frames: [Frame], since start: TimeInterval) {
-    let made = contactSheet(frames, since: start)
-    lock.withLock { sheet = made.map { ($0, frames.count) } }
-  }
-
-  var waiting: Bool { lock.withLock { sheet != nil } }
-
-  /// Takes the waiting picture, if there is one.
-  func take() -> (jpeg: Data, count: Int)? {
-    lock.withLock {
-      defer { sheet = nil }
-      return sheet
-    }
   }
 }
 

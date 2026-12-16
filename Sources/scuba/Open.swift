@@ -2,6 +2,13 @@
 // so an app that's already running comes forward and reopens a window if it has none, just like clicking it in the Dock.
 import AppKit
 
+/// Where an app is, by its name or bundle id.
+func appURL(_ name: String) -> URL? {
+  if let app = NSWorkspace.shared.urlForApplication(withBundleIdentifier: name) { return app }
+  let file = name.hasSuffix(".app") ? name : name + ".app"
+  return installedAppURLs().first { $0.lastPathComponent.lowercased() == file.lowercased() } ?? runningApp(name)?.bundleURL
+}
+
 /// Opens `target` (optionally in `app`) and returns what macOS said, or throws its error.
 func openThing(_ target: String, with app: String? = nil) throws -> String {
   let target = target.trimmingCharacters(in: .whitespacesAndNewlines)

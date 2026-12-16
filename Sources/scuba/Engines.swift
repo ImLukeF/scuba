@@ -6,7 +6,8 @@ import Foundation
 protocol Engine: AnyObject {
   /// True when the engine keeps the conversation, so later steps only send what changed.
   var stateful: Bool { get }
-  var stepTimeout: TimeInterval { get }
+  /// How long it may go without a word before Scuba gives up on a step.
+  var patience: TimeInterval { get }
   /// Answers with the full text. `onText` gets each piece as it arrives, so actions can start before the end.
   func ask(system: String, prompt: String, images: [Data], session: String, onText: ((String) -> Void)?) async throws -> String
   func close(session: String)
@@ -66,13 +67,23 @@ func stopEngines() {
 
 protocol Stoppable { func stop() }
 
-/// Gives up when the time runs out, cancelling the work.
-func withTimeout<T>(_ seconds: TimeInterval, _ what: String, _ work: @escaping () async throws -> T) async throws -> T {
-  try await withThrowingTaskGroup(of: T.self) { group in
-    group.addTask { try await work() }
+/// Asks an engine, giving up once it has gone quiet for too long. A long reply is fine while it keeps coming.
+func askPatiently(_ brain: Engine, prompt: String, images: [Data], session: String, onText: @escaping (String) -> Void) async throws -> String {
+  let lock = NSLock()
+  var heard = Date()
+  return try await withThrowingTaskGroup(of: String.self) { group in
     group.addTask {
-      try await Task.sleep(nanoseconds: UInt64(seconds * 1_000_000_000))
-      throw EngineError(message: "\(what) timed out.")
+      try await brain.ask(system: loopSystem, prompt: prompt, images: images, session: session) { piece in
+        lock.withLock { heard = Date() }
+        onText(piece)
+      }
+    }
+    group.addTask {
+      while true {
+        let left = brain.patience - Date().timeIntervalSince(lock.withLock { heard })
+        if left <= 0 { throw EngineError(message: "The engine timed out.") }
+        try await Task.sleep(nanoseconds: UInt64(left * 1_000_000_000) + 1_000_000)
+      }
     }
     defer { group.cancelAll() }
     return try await group.next()!
@@ -83,7 +94,7 @@ func withTimeout<T>(_ seconds: TimeInterval, _ what: String, _ work: @escaping (
 
 final class GeminiEngine: Engine {
   let stateful = false
-  let stepTimeout: TimeInterval = 20
+  let patience: TimeInterval = 20
 
   func ask(system: String, prompt: String, images: [Data], session: String, onText: ((String) -> Void)?) async throws -> String {
     guard let key = Config.geminiKey() else {
@@ -94,7 +105,7 @@ final class GeminiEngine: Engine {
     request.httpMethod = "POST"
     request.setValue(key, forHTTPHeaderField: "x-goog-api-key")
     request.setValue("application/json", forHTTPHeaderField: "Content-Type")
-    request.timeoutInterval = stepTimeout
+    request.timeoutInterval = patience
     let body: [String: Any] = [
       "systemInstruction": ["parts": [["text": system]]],
       "contents": [["role": "user", "parts":
@@ -346,7 +357,7 @@ final class Turn {
 
 final class ClaudeEngine: Engine, Stoppable {
   let stateful = true
-  let stepTimeout: TimeInterval = 30
+  let patience: TimeInterval = 30
   private var sessions: [String: (LineProcess, String)] = [:]
   private var standby: (LineProcess, String)?
   private var turns: [ObjectIdentifier: Turn] = [:]
@@ -448,7 +459,7 @@ final class ClaudeEngine: Engine, Stoppable {
 
 final class CodexEngine: Engine, Stoppable {
   let stateful = true
-  let stepTimeout: TimeInterval = 30
+  let patience: TimeInterval = 30
   private var rpc: RPC?
   private var ready: Task<Void, Error>?
   private var disabledServers: [String: Any] = [:]
@@ -589,7 +600,7 @@ final class CodexEngine: Engine, Stoppable {
 
 final class AgyEngine: Engine, Stoppable {
   let stateful = true
-  let stepTimeout: TimeInterval = 30
+  let patience: TimeInterval = 30
   private var rpc: RPC?
   private var ready: Task<Void, Error>?
   private var sessions: [String: String] = [:]

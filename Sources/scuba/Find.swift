@@ -166,13 +166,13 @@ func clickText(_ action: [String: Any], hud: Bool) throws -> String {
     let bounds = displayBoundsFor(CGPoint(x: target.frame.midX, y: target.frame.midY))
     DispatchQueue.main.async { _ = hudHighlightOnMain(target: .rect(target.frame), on: bounds, label: nil, durationMs: 900) }
   }
-  try clickRef(target, button: (action["button"] as? String) ?? "left", count: (action["count"] as? Int) ?? 1)
+  try clickRef(target, button: (action["button"] as? String) ?? "left", count: (action["count"] as? Int) ?? 1, flags: heldKeys(action))
   return "clicked"
 }
 
 /// Waits until an app is in front, or some text shows in the front window.
 func waitFor(_ action: [String: Any]) throws -> String {
-  let limit = waitLimit(action, default: 5)
+  let limit = min((action["seconds"] as? NSNumber)?.doubleValue ?? 5, 600)
   if let name = action["app"] as? String {
     let ready = waitUntil(seconds: limit) {
       guard let app = runningApp(name) else { return false }
@@ -184,6 +184,7 @@ func waitFor(_ action: [String: Any]) throws -> String {
   let text = action["text"] as? String ?? ""
   guard !plain(text).isEmpty else { throw fail("wait_for needs text or app.") }
   let ready = waitUntil(seconds: limit) {
+    if isTakeoverTripped() { return true }
     guard let now = frontWindowNow() else { return false }
     return control(saying: text, in: now) != nil || now.text.contains { mentions($0, text) }
   }

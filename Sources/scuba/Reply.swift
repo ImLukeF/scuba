@@ -17,12 +17,16 @@ struct ReplyReader {
   private(set) var removeNotes: [String] = []
   private(set) var hints: [[String: Any]] = []
   private(set) var ending: Ending?
+  /// The part of the screen the engine wants to see closer in its next look.
+  private(set) var closer: [String: Any]?
   /// The line still being written.
   private var line = ""
   /// How much of the open line has been typed already.
   private var typed = 0
+  /// The lines of an open paste.
+  private var pasting: [String]?
 
-  var isEmpty: Bool { commands.isEmpty && line.isEmpty && ending == nil }
+  var isEmpty: Bool { commands.isEmpty && line.isEmpty && ending == nil && pasting == nil }
 
   mutating func add(_ piece: String) {
     for character in piece {
@@ -36,6 +40,13 @@ struct ReplyReader {
   /// The reply is over, so its last line is too.
   mutating func finish() {
     endLine()
+    if var lines = pasting {  // Never closed, so how the reply ends is its last line.
+      pasting = nil
+      let last = lines.last.flatMap { ["look": Ending.look, "done": .done][$0] }
+      if last != nil { lines.removeLast() }
+      runPaste(lines)
+      ending = last
+    }
     guard case .answer(let text) = ending else { return }
     var lines = text.trimmingCharacters(in: .whitespacesAndNewlines).components(separatedBy: "\n")
     // An answer is an ending already; a "done" under it isn't part of what the user reads.
@@ -52,7 +63,7 @@ struct ReplyReader {
 
   /// Types the whole words of an open `type` line, leaving the one still being written.
   private mutating func typeAhead() {
-    guard ending == nil, let (rest, _) = Self.typing(line) else { return }
+    guard ending == nil, pasting == nil, let (rest, _) = Self.typing(line) else { return }
     let fresh = rest.dropFirst(typed)
     guard let space = fresh.lastIndex(of: " "), space > fresh.startIndex else { return }
     run(["type": "type", "text": Self.unescaped(fresh[..<space])])
@@ -65,12 +76,25 @@ struct ReplyReader {
     actions.append(action)
   }
 
+  private mutating func runPaste(_ lines: [String]) {
+    run(["type": "paste", "text": lines.joined(separator: "\n")])
+    commands.append("paste (\(lines.count) lines)")
+  }
+
   private static let verbs: Set<String> = [
-    "click", "double", "right", "type", "enter", "fill", "pick", "key", "open", "wait", "scroll", "drag", "watch",
+    "click", "double", "right", "type", "enter", "paste", "fill", "pick", "key", "open", "wait", "move", "scroll", "drag",
+    "watch", "camera", "snap", "record",
   ]
 
   private mutating func endLine() {
     defer { line = ""; typed = 0 }
+    if let lines = pasting {
+      if line.trimmingCharacters(in: .whitespaces) == "/paste" {
+        pasting = nil
+        runPaste(lines)
+      } else { pasting = lines + [line] }
+      return
+    }
     if let (rest, submit) = Self.typing(line), ending == nil {
       run(["type": "type", "text": Self.unescaped(rest.dropFirst(typed)), "submit": submit])
       commands.append(line)
@@ -78,19 +102,28 @@ struct ReplyReader {
     }
     let text = line.trimmingCharacters(in: .whitespaces)
     guard ending == nil, !text.isEmpty, !text.hasPrefix("```") else { return }
-    let verb = String(text.prefix { !$0.isWhitespace })
-    var rest = text.dropFirst(verb.count).trimmingCharacters(in: .whitespaces)
+    // "shift+click" is a click with Shift held down, "middle+drag" a drag with the middle button.
+    var held = text.prefix { !$0.isWhitespace }.split(separator: "+").map(String.init)
+    let verb = held.popLast() ?? ""
+    var rest = text.drop { !$0.isWhitespace }.trimmingCharacters(in: .whitespaces)
     // "double click e4" means "double e4".
     if ["double", "right"].contains(verb), rest.hasPrefix("click ") { rest = String(rest.dropFirst("click ".count)) }
     switch verb {
-    case "look": ending = .look
+    case "look":
+      ending = .look
+      if let spot = Self.numbers(rest), spot.count == 4 { closer = Self.area(spot[...]) }
+    case "paste" where rest.isEmpty: pasting = []
     case "done": ending = .done
     case "answer": ending = .answer(rest + "\n")
     case "note": notes.append(Self.placed(rest))
+    case "mark": notes.append(Self.marked(rest))
     case "hint": hints.append(Self.placed(rest))
     case "unnote": removeNotes.append(rest)
     case _ where Self.verbs.contains(verb):
-      run(Self.action(verb, rest))
+      var action = Self.action(verb, rest)
+      if let button = held.first(where: { ["middle", "right"].contains($0) }) { action["button"] = button }
+      if !held.isEmpty { action["hold"] = held }
+      run(action)
       commands.append(text)
     default: break  // Thinking aloud, like "saw the event on 17 December".
     }
@@ -115,9 +148,27 @@ struct ReplyReader {
     return ["x": x, "y": y, "text": unquoted(String(parts[2]))]
   }
 
+  /// "100 200 300 80 blue Monday": a part of the screen, its colour, and what it says.
+  private static func marked(_ text: String) -> [String: Any] {
+    let parts = text.split(separator: " ", maxSplits: 5).map(String.init)
+    guard parts.count >= 4, let spot = numbers(parts.prefix(4).joined(separator: " ")) else { return [:] }
+    return area(spot[...]).merging(["colour": parts.count > 4 ? parts[4].lowercased() : "", "text": parts.count > 5 ? unquoted(parts[5]) : ""]) { $1 }
+  }
+
+  /// "100 200 600 400 ~/Desktop/chart.png": which part of the screen, and where its picture goes. Either can be left out.
+  private static func pictured(_ text: String) -> [String: Any] {
+    let start = text.firstIndex { "~/\"".contains($0) } ?? text.endIndex
+    let part = text[..<start].trimmingCharacters(in: .whitespaces)
+    var found: [String: Any] = part == "window" ? ["window": true] : isRef(part) ? ["ref": part] : area((numbers(part) ?? []).prefix(4))
+    let path = unquoted(String(text[start...]).trimmingCharacters(in: .whitespaces))
+    if !path.isEmpty { found["path"] = path }
+    return found
+  }
+
   private static func area(_ numbers: ArraySlice<Double>) -> [String: Any] {
     Dictionary(uniqueKeysWithValues: zip(["x", "y", "w", "h"], numbers))
   }
+
   /// What a command asks for, as the action that does it.
   static func action(_ verb: String, _ rest: String) -> [String: Any] {
     let words = rest.split(separator: " ", maxSplits: 1).map(String.init)
@@ -141,6 +192,16 @@ struct ReplyReader {
       }
       field[verb == "fill" ? "text" : "option"] = verb == "fill" ? unescaped(what[...]) : unquoted(what)
       return field
+    case "paste": return ["type": "paste", "text": unescaped(rest[...])]
+    case "camera": return ["type": "camera"]
+    case "snap": return pictured(rest).merging(["type": "snap"]) { $1 }
+    case "record":
+      guard let seconds = words.first.flatMap(Double.init) else { break }
+      return pictured(words.count > 1 ? words[1] : "").merging(["type": "record", "seconds": seconds]) { $1 }
+    case "move":
+      if isRef(rest) { return ["type": "move", "ref": rest] }
+      guard let spot, spot.count == 2 else { break }
+      return ["type": "move", "x": spot[0], "y": spot[1]]
     case "key": return ["type": "key", "combo": rest]
     case "open":
       let parts = rest.components(separatedBy: " | ")
@@ -149,25 +210,33 @@ struct ReplyReader {
       guard let spot, let last = spot.last else { break }
       return spot.count == 3 ? ["type": "scroll", "x": spot[0], "y": spot[1], "dy": Int(last)] : ["type": "scroll", "dy": Int(last)]
     case "drag":
-      var drag: [String: Any] = ["type": "drag"]
+      var points: [[String: Any]] = []
       var parts = rest.split { $0 == " " || $0 == "," }.map(String.init)[...]
-      for end in ["from", "to"] {
-        guard let first = parts.popFirst() else { break }
-        if isRef(first) { drag[end + "Ref"] = first; continue }
+      while let first = parts.popFirst() {
+        if isRef(first) { points.append(["ref": first]); continue }
         guard let x = Double(first), let y = parts.popFirst().flatMap(Double.init) else { break }
-        drag[end + "X"] = x
-        drag[end + "Y"] = y
+        points.append(["x": x, "y": y])
       }
-      return drag
+      return ["type": "drag", "points": points]
     case "wait":
       if rest.isEmpty { return ["type": "wait"] }
       if let spot, spot.count == 1 { return ["type": "wait", "ms": Int(spot[0])] }
       if words.first == "app", words.count > 1 { return ["type": "wait_for", "app": unquoted(words[1])] }
+      if words.first == "sound", words.count > 1 {
+        let parts = words[1].split(separator: " ").map(String.init)
+        var wait: [String: Any] = ["type": "wait_for_sound", "sound": parts[0]]
+        if let seconds = parts.last.flatMap(Double.init) { wait["seconds"] = seconds }
+        return wait
+      }
       if let spot = words.first == "change" ? numbers(words.count > 1 ? words[1] : "") : spot {
         var wait: [String: Any] = spot.count >= 4 ? area(spot.prefix(4)) : [:]
         wait["type"] = "wait_for_change"
         if spot.count == 1 || spot.count == 5 { wait["seconds"] = spot.last }
         return wait
+      }
+      // "Saved" 60
+      if rest.hasPrefix("\""), let end = rest.lastIndex(of: "\""), let seconds = Double(rest[rest.index(after: end)...].trimmingCharacters(in: .whitespaces)) {
+        return ["type": "wait_for", "text": unquoted(String(rest[...end])), "seconds": seconds]
       }
       return ["type": "wait_for", "text": unquoted(rest)]
     case "watch":

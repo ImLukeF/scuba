@@ -22,6 +22,8 @@ final class MacSession: TaskSession, @unchecked Sendable {
   /// The engine's last reply was to a draft of a request you then said differently; none of it ran.
   private var cutOff = false
   private var recent: [String] = []
+  /// What the user has asked for in this conversation, in their words.
+  private(set) var asked: [String] = []
   private var told: [String] = []
   private let lock = NSLock()
   private var draft: Draft?
@@ -97,6 +99,7 @@ final class MacSession: TaskSession, @unchecked Sendable {
                present: @MainActor @Sendable ([ScreenCard]) -> Void,
                status: @escaping (String) -> Void) async -> Outcome {
     let head = await claim(request)
+    asked.append(request)
     // A takeover stops the request it happened in, not the next one: the session outlives requests.
     _ = startTakeover()
     let outcome = await runTask(request, session: self, head: app == nil ? head : nil, app: app, region: region,
@@ -147,12 +150,10 @@ final class Draft: @unchecked Sendable {
         lock.withLock { seen = screen }
         let prompt = stepPrompt(request, step: 1, screen: screen, region: region, session: session, trace: [])
         let brain = session.brain
-        let reply = try await withTimeout(brain.stepTimeout, "The engine") {
-          try await brain.ask(system: loopSystem, prompt: prompt, images: [image], session: session.id) { [self] piece in
-            lock.withLock {
-              text += piece
-              sink?(piece)
-            }
+        let reply = try await askPatiently(brain, prompt: prompt, images: [image], session: session.id) { [self] piece in
+          lock.withLock {
+            text += piece
+            sink?(piece)
           }
         }
         session.primed = brain.stateful

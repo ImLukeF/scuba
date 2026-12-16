@@ -88,16 +88,18 @@ func regularApps() -> [NSRunningApplication] {
   NSWorkspace.shared.runningApplications.filter { $0.activationPolicy == .regular }
 }
 
-/// The names of the apps on this Mac, open or not: everything in its Applications folders and one folder further in.
-func installedApps() -> [String] {
+/// The names of the apps on this Mac, open or not.
+func installedApps() -> [String] { Set(installedAppURLs().map { $0.deletingPathExtension().lastPathComponent }).sorted() }
+
+/// Everything in this Mac's Applications folders and one folder further in.
+func installedAppURLs() -> [URL] {
   let files = FileManager.default
   func inside(_ folder: URL) -> [URL] {
     (try? files.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil, options: .skipsHiddenFiles)) ?? []
   }
   func isApp(_ url: URL) -> Bool { url.pathExtension == "app" }
   let found = files.urls(for: .allApplicationsDirectory, in: .allDomainsMask).flatMap(inside)
-  let apps = found.filter(isApp) + found.filter { !isApp($0) }.flatMap(inside).filter(isApp)
-  return Set(apps.map { $0.deletingPathExtension().lastPathComponent }).sorted()
+  return found.filter(isApp) + found.filter { !isApp($0) }.flatMap(inside).filter(isApp)
 }
 
 /// A running app by bundle id or name: exact first, then a name that starts with or contains the words.
@@ -1164,11 +1166,19 @@ func post(_ event: CGEvent?) {
 
 /// Glides the pointer to a point the way a fast hand does: quick off the mark, easing in. A trip right across the
 /// screen takes about a tenth of a second.
-func glide(to end: CGPoint, as type: CGEventType = .mouseMoved, atLeast shortest: Double = 0) throws {
+func glide(to end: CGPoint, as type: CGEventType = .mouseMoved, button: CGMouseButton = .left, flags: CGEventFlags = [],
+           atLeast shortest: Double = 0) throws {
   let start = currentMouse()
+  var last = start
   let distance = hypot(end.x - start.x, end.y - start.y)
   let move = { (point: CGPoint) in
-    post(CGEvent(mouseEventSource: source, mouseType: type, mouseCursorPosition: point, mouseButton: .left))
+    let event = CGEvent(mouseEventSource: source, mouseType: type, mouseCursorPosition: point, mouseButton: button)
+    // Apps that turn a view or a knob follow how far the mouse moved, not where it is.
+    event?.setIntegerValueField(.mouseEventDeltaX, value: Int64(point.x.rounded() - last.x.rounded()))
+    event?.setIntegerValueField(.mouseEventDeltaY, value: Int64(point.y.rounded() - last.y.rounded()))
+    if !flags.isEmpty { event?.flags = flags }
+    post(event)
+    last = point
   }
   if distance > 2 {
     let frame = 0.004
@@ -1184,39 +1194,69 @@ func glide(to end: CGPoint, as type: CGEventType = .mouseMoved, atLeast shortest
   move(end)
 }
 
-func click(_ point: CGPoint, button: String, count: Int) throws {
-  let (down, up, which): (CGEventType, CGEventType, CGMouseButton) =
-    button == "right" ? (.rightMouseDown, .rightMouseUp, .right) : (.leftMouseDown, .leftMouseUp, .left)
-  try glide(to: point)
-  usleep(10_000)
-  for n in 1...max(1, min(count, 3)) {
-    let press = CGEvent(mouseEventSource: source, mouseType: down, mouseCursorPosition: point, mouseButton: which)
-    press?.setIntegerValueField(.mouseEventClickState, value: Int64(n))
-    post(press)
-    usleep(8_000)
-    let release = CGEvent(mouseEventSource: source, mouseType: up, mouseCursorPosition: point, mouseButton: which)
-    release?.setIntegerValueField(.mouseEventClickState, value: Int64(n))
-    post(release)
-    if n < count { usleep(30_000) }
+private func mouse(_ button: String) -> (down: CGEventType, dragged: CGEventType, up: CGEventType, which: CGMouseButton) {
+  switch button {
+  case "right": return (.rightMouseDown, .rightMouseDragged, .rightMouseUp, .right)
+  case "middle": return (.otherMouseDown, .otherMouseDragged, .otherMouseUp, .center)
+  default: return (.leftMouseDown, .leftMouseDragged, .leftMouseUp, .left)
   }
 }
 
-func drag(from: CGPoint, to: CGPoint) throws {
-  try glide(to: from)
+func click(_ point: CGPoint, button: String, count: Int, flags: CGEventFlags = []) throws {
+  let mouse = mouse(button)
+  try glide(to: point)
   usleep(10_000)
-  post(CGEvent(mouseEventSource: source, mouseType: .leftMouseDown, mouseCursorPosition: from, mouseButton: .left))
-  // However it ends, the button comes back up.
-  defer { post(CGEvent(mouseEventSource: source, mouseType: .leftMouseUp, mouseCursorPosition: currentMouse(), mouseButton: .left)) }
-  usleep(40_000)
-  try glide(to: to, as: .leftMouseDragged, atLeast: 0.1)
-  usleep(20_000)
+  holding(flags) {
+    for n in 1...max(1, min(count, 3)) {
+      for type in [mouse.down, mouse.up] {
+        let event = CGEvent(mouseEventSource: source, mouseType: type, mouseCursorPosition: point, mouseButton: mouse.which)
+        event?.setIntegerValueField(.mouseEventClickState, value: Int64(n))
+        if !flags.isEmpty { event?.flags = flags }
+        post(event)
+        if type == mouse.down { usleep(8_000) }
+      }
+      if n < count { usleep(30_000) }
+    }
+  }
 }
 
-func scroll(at point: CGPoint, dy: Int, dx: Int) throws {
+/// Drags along a line of points the way a hand does: press, pull away, travel, and rest a moment before letting go, so
+/// the app has picked the thing up and knows where it's over.
+func drag(_ path: [CGPoint], button: String = "left", flags: CGEventFlags = []) throws {
+  guard let from = path.first, path.count > 1 else { throw fail("A drag needs somewhere to start and somewhere to end.") }
+  let mouse = mouse(button)
+  let press = { (type: CGEventType, point: CGPoint) in
+    let event = CGEvent(mouseEventSource: source, mouseType: type, mouseCursorPosition: point, mouseButton: mouse.which)
+    event?.setIntegerValueField(.mouseEventClickState, value: 1)
+    if !flags.isEmpty { event?.flags = flags }
+    post(event)
+  }
+  try glide(to: from)
+  usleep(10_000)
+  try holding(flags) {
+    press(mouse.down, from)
+    // However it ends, the button comes back up.
+    defer { press(mouse.up, currentMouse()) }
+    usleep(60_000)
+    for point in path.dropFirst() {
+      try glide(to: point, as: mouse.dragged, button: mouse.which, flags: flags, atLeast: path.count > 3 ? 0.04 : 0.18)
+    }
+    for _ in 1...4 {
+      usleep(20_000)
+      press(mouse.dragged, currentMouse())
+    }
+  }
+}
+
+func scroll(at point: CGPoint, dy: Int, dx: Int, flags: CGEventFlags = []) throws {
   try glide(to: point)
   usleep(10_000)
   // Positive dy scrolls down the page, as a person reads.
-  post(CGEvent(scrollWheelEvent2Source: source, units: .pixel, wheelCount: 2, wheel1: Int32(-dy), wheel2: Int32(-dx), wheel3: 0))
+  holding(flags) {
+    let event = CGEvent(scrollWheelEvent2Source: source, units: .pixel, wheelCount: 2, wheel1: Int32(-dy), wheel2: Int32(-dx), wheel3: 0)
+    if !flags.isEmpty { event?.flags = flags }
+    post(event)
+  }
 }
 
 // Virtual key codes for the key names the tool schema allows (US layout positions).
@@ -1232,34 +1272,95 @@ let keyCodes: [String: CGKeyCode] = [
   "f11": 103, "f12": 111,
 ]
 
+// The number pad, which 3D and design apps give jobs of its own.
+let padCodes: [String: CGKeyCode] = [
+  "pad0": 82, "pad1": 83, "pad2": 84, "pad3": 85, "pad4": 86, "pad5": 87, "pad6": 88, "pad7": 89, "pad8": 91, "pad9": 92,
+  "pad.": 65, "pad+": 69, "pad-": 78, "pad*": 67, "pad/": 75, "padenter": 76,
+]
+
 let modifierFlags: [String: CGEventFlags] = [
   "cmd": .maskCommand, "command": .maskCommand, "meta": .maskCommand, "shift": .maskShift,
   "alt": .maskAlternate, "option": .maskAlternate, "opt": .maskAlternate, "ctrl": .maskControl,
   "control": .maskControl, "fn": .maskSecondaryFn,
 ]
 
+/// The keys that hold each modifier down on a keyboard.
+private let modifierKeys: [(flag: CGEventFlags, key: CGKeyCode)] = [
+  (.maskControl, 59), (.maskShift, 56), (.maskAlternate, 58), (.maskCommand, 55), (.maskSecondaryFn, 63),
+]
+
+/// Holds modifier keys down around some work, pressing them for real: some apps follow the keys, not the flags on a click.
+func holding(_ flags: CGEventFlags, _ work: () throws -> Void) rethrows {
+  let held = modifierKeys.filter { flags.contains($0.flag) }
+  var down: CGEventFlags = []
+  let press = { (key: CGKeyCode, isDown: Bool) in
+    let event = CGEvent(keyboardEventSource: source, virtualKey: key, keyDown: isDown)
+    event?.flags = down
+    post(event)
+  }
+  for (flag, key) in held {
+    down.insert(flag)
+    press(key, true)
+  }
+  defer {
+    for (flag, key) in held.reversed() {
+      down.remove(flag)
+      press(key, false)
+    }
+  }
+  if !held.isEmpty { usleep(4_000) }
+  try work()
+}
+
 func pressKey(_ combo: String) throws {
-  let parts = combo.lowercased().split(separator: "+", omittingEmptySubsequences: false).map { $0.trimmingCharacters(in: .whitespaces) }
+  var parts = combo.lowercased().split(separator: "+", omittingEmptySubsequences: false).map { $0.trimmingCharacters(in: .whitespaces) }
+  if parts.suffix(2) == ["pad", ""] { parts = parts.dropLast(2) + ["pad+"] }
   var flags: CGEventFlags = []
   var key: CGKeyCode?
   for (index, part) in parts.enumerated() {
     let name = part.isEmpty && index == parts.count - 1 ? "=" : part  // "cmd++" ends with an empty part
     if let flag = modifierFlags[name], index < parts.count - 1 {
       flags.insert(flag)
-    } else if let code = keyCodes[name] {
+    } else if let code = keyCodes[name] ?? padCodes[name] {
       key = code
     } else {
       throw fail("Unknown key \(part) in \(combo).")
     }
   }
   guard let key else { throw fail("No key in \(combo).") }
-  let down = CGEvent(keyboardEventSource: source, virtualKey: key, keyDown: true)
-  down?.flags = flags
-  post(down)
-  usleep(6_000)
-  let up = CGEvent(keyboardEventSource: source, virtualKey: key, keyDown: false)
-  up?.flags = flags
-  post(up)
+  if padCodes.values.contains(key) { flags.insert(.maskNumericPad) }
+  holding(flags) {
+    for isDown in [true, false] {
+      let event = CGEvent(keyboardEventSource: source, virtualKey: key, keyDown: isDown)
+      event?.flags = flags
+      post(event)
+      usleep(isDown ? 6_000 : 0)
+    }
+  }
+}
+
+/// Pastes text in one go, so an app that adds its own brackets and indents as you type can't change it. What was on the
+/// clipboard comes back afterwards.
+func paste(_ text: String) throws {
+  awaitFocus()
+  let board = NSPasteboard.general
+  let before = (board.pasteboardItems ?? []).map { item in
+    let copy = NSPasteboardItem()
+    for type in item.types { if let data = item.data(forType: type) { copy.setData(data, forType: type) } }
+    return copy
+  }
+  board.clearContents()
+  let item = NSPasteboardItem()
+  item.setString(text, forType: .string)
+  // Clipboard managers leave out what's marked like this.
+  item.setString("", forType: NSPasteboard.PasteboardType("org.nspasteboard.TransientType"))
+  board.writeObjects([item])
+  let ours = board.changeCount
+  try pressKey("cmd+v")
+  usleep(350_000)
+  guard board.changeCount == ours else { return }
+  board.clearContents()
+  if !before.isEmpty { board.writeObjects(before) }
 }
 
 /// Types a character at a time, as a keyboard does, so fields that read single keys (dates, codes, search) work too.
@@ -1327,7 +1428,7 @@ func spot(_ ref: Ref) throws -> CGPoint {
 }
 
 /// Clicks a control with the mouse, or presses it directly when another app's window is in the way.
-func clickRef(_ ref: Ref, button: String, count: Int) throws {
+func clickRef(_ ref: Ref, button: String, count: Int, flags: CGEventFlags = []) throws {
   let target = try spot(ref)
   var owner: pid_t = 0, above: pid_t = 0
   var hit: AXUIElement?
@@ -1335,7 +1436,7 @@ func clickRef(_ ref: Ref, button: String, count: Int) throws {
   if AXUIElementCopyElementAtPosition(AXUIElementCreateSystemWide(), Float(target.x), Float(target.y), &hit) == .success, let hit {
     AXUIElementGetPid(hit, &above)
   }
-  if above != 0, above != owner, button == "left", count == 1 {
+  if above != 0, above != owner, button == "left", count == 1, flags.isEmpty {
     try glide(to: target)
     if AXUIElementPerformAction(ref.element, kAXPressAction as CFString) == .success { return }
   }
@@ -1344,7 +1445,7 @@ func clickRef(_ ref: Ref, button: String, count: Int) throws {
     try glide(to: target)
     waitUntil(seconds: 0.4) { (ax(ref.element, kAXSelectedAttribute) as? Bool) == true }
   }
-  try click(target, button: button, count: count)
+  try click(target, button: button, count: count, flags: flags)
 }
 
 /// Replaces what's in a field: clicks into it, selects what's there and types.
@@ -1411,10 +1512,21 @@ func point(_ args: [String: Any], _ xKey: String, _ yKey: String) throws -> CGPo
   return try toScreen(x, y)
 }
 
+/// A spot an action gives: a control's ref, or x and y.
+func place(_ target: [String: Any]) throws -> CGPoint {
+  target["ref"] != nil ? try spot(try lookup(target["ref"])) : try point(target, "x", "y")
+}
+
+/// The modifier keys an action holds down.
+func heldKeys(_ action: [String: Any]) -> CGEventFlags {
+  CGEventFlags((action["hold"] as? [String] ?? []).compactMap { modifierFlags[$0] })
+}
+
 func guiStep(_ action: [String: Any], showHud: Bool) throws -> [String: Any] {
   let type = action["type"] as? String ?? ""
   let button = (action["button"] as? String) ?? "left"
   let count = (action["count"] as? Int) ?? 1
+  let flags = heldKeys(action)
   let label = action["label"] as? String
   let wantsHud = showHud || (action["hud"] as? Bool == true)
   switch type {
@@ -1426,7 +1538,7 @@ func guiStep(_ action: [String: Any], showHud: Bool) throws -> [String: Any] {
       DispatchQueue.main.async { _ = hudHighlightOnMain(target: .rect(ref.frame), on: bounds, label: label, durationMs: 900) }
     }
     expectFocusToMove(within: 0.06)
-    try clickRef(ref, button: button, count: count)
+    try clickRef(ref, button: button, count: count, flags: flags)
     return ["done": "clicked"]
   case "click":
     let pt = try point(action, "x", "y")
@@ -1435,11 +1547,25 @@ func guiStep(_ action: [String: Any], showHud: Bool) throws -> [String: Any] {
       DispatchQueue.main.async { _ = hudHighlightOnMain(target: .point(pt), on: bounds, label: label, durationMs: 900) }
     }
     expectFocusToMove(within: 0.06)
-    try click(pt, button: button, count: count)
+    try click(pt, button: button, count: count, flags: flags)
     return ["done": "clicked"]
   case "type":
     try typeText(action["text"] as? String ?? "", submit: (action["submit"] as? Bool) ?? false)
     return ["done": "typed"]
+  case "paste":
+    try paste(action["text"] as? String ?? "")
+    return ["done": "pasted"]
+  case "move":
+    try glide(to: try place(action))
+    return ["done": "moved"]
+  case "snap":
+    return ["done": try snap(action)]
+  case "record":
+    return ["done": try record(action)]
+  case "camera":
+    return ["done": try seeCamera()]
+  case "wait_for_sound":
+    return ["done": try waitForSound(action)]
   case "fill":
     try fill(try field(action, of: fieldRoles), with: action["text"] as? String ?? "")
     return ["done": "filled"]
@@ -1455,16 +1581,15 @@ func guiStep(_ action: [String: Any], showHud: Bool) throws -> [String: Any] {
     return ["done": "pressed"]
   case "scroll":
     let at = action["x"] != nil ? try point(action, "x", "y") : currentMouse()
-    try scroll(at: at, dy: (action["dy"] as? Int) ?? 0, dx: (action["dx"] as? Int) ?? 0)
+    try scroll(at: at, dy: (action["dy"] as? Int) ?? 0, dx: (action["dx"] as? Int) ?? 0, flags: flags)
     return ["done": "scrolled"]
   case "drag":
-    let from = action["fromRef"] != nil ? try spot(try lookup(action["fromRef"])) : try point(action, "fromX", "fromY")
-    let to = action["toRef"] != nil ? try spot(try lookup(action["toRef"])) : try point(action, "toX", "toY")
-    if wantsHud {
+    let path = try (action["points"] as? [[String: Any]] ?? []).map(place)
+    if wantsHud, let from = path.first, let to = path.last {
       let bounds = displayBoundsFor(from)
       DispatchQueue.main.async { _ = hudHighlightOnMain(target: .drag(from, to), on: bounds, label: label, durationMs: 1100) }
     }
-    try drag(from: from, to: to)
+    try drag(path, button: button, flags: flags)
     return ["done": "dragged"]
   case "open":
     return ["done": try openThing(action["target"] as? String ?? "", with: action["app"] as? String)]

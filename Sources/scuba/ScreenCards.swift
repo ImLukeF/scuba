@@ -1,9 +1,19 @@
 import AppKit
 
-/// An annotation in global, top-left-origin display points, tied to the frame the engine saw.
+/// An annotation in global, top-left-origin display points, tied to the frame the engine saw: text at a spot, or a
+/// see-through coloured box over part of the screen.
 struct ScreenCard: Equatable, Codable {
   let text: String
+  /// Its middle.
   let point: CGPoint
+  /// How big the part it colours in is; nil for plain text.
+  var size: CGSize?
+  var colour: String?
+
+  static let colours: [String: NSColor] = [
+    "red": .systemRed, "orange": .systemOrange, "yellow": .systemYellow, "green": .systemGreen, "blue": .systemBlue,
+    "purple": .systemPurple, "pink": .systemPink, "gray": .systemGray,
+  ]
 
   static func resolve(_ cards: [[String: Any]], screen: [String: Any], region: Region?) -> [ScreenCard] {
     guard let width = screen["width"] as? Int, let height = screen["height"] as? Int,
@@ -17,12 +27,19 @@ struct ScreenCard: Equatable, Codable {
             let x = rect["x"], let y = rect["y"], let w = rect["w"], let h = rect["h"] else { return [] }
       bounds = CGRect(x: x, y: y, width: w, height: h)
     }
-    return cards.prefix(8).compactMap { item in
-      guard let text = (item["text"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines),
-            !text.isEmpty, let x = item["x"] as? Double, let y = item["y"] as? Double,
+    return cards.prefix(40).compactMap { item in
+      guard let text = (item["text"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines), let x = item["x"] as? Double, let y = item["y"] as? Double,
             x.isFinite, y.isFinite, x >= 0, y >= 0, x <= Double(width), y <= Double(height) else { return nil }
-      let point = CGPoint(x: bounds.minX + min(x * bounds.width / Double(width), bounds.width - 0.5),
-                          y: bounds.minY + min(y * bounds.height / Double(height), bounds.height - 0.5))
+      let scale = CGSize(width: bounds.width / Double(width), height: bounds.height / Double(height))
+      if let w = item["w"] as? Double, let h = item["h"] as? Double {
+        let box = CGRect(x: bounds.minX + x * scale.width, y: bounds.minY + y * scale.height, width: w * scale.width, height: h * scale.height)
+          .intersection(bounds)
+        guard box.width >= 2, box.height >= 2 else { return nil }
+        return ScreenCard(text: String(text.prefix(500)), point: CGPoint(x: box.midX, y: box.midY), size: box.size, colour: item["colour"] as? String)
+      }
+      guard !text.isEmpty else { return nil }
+      let point = CGPoint(x: bounds.minX + min(x * scale.width, bounds.width - 0.5),
+                          y: bounds.minY + min(y * scale.height, bounds.height - 0.5))
       return ScreenCard(text: String(text.prefix(500)), point: point)
     }
   }
@@ -103,26 +120,66 @@ final class NoteBoard {
   func describe() -> String {
     lock.withLock {
       saved.notes.isEmpty ? "" : "\nNotes you've put on screen (hidden from the screenshot): "
-        + saved.notes.map { "\($0.id) \"\($0.card.text)\"" }.joined(separator: "; ")
+        + saved.notes.map { "\($0.id) \"\($0.card.text)\"" + ($0.card.size == nil ? "" : " (\($0.card.colour ?? "") mark)") }.joined(separator: "; ")
     }
   }
 }
 
-/// These windows never activate, receive clicks, or become part of the next model input.
+/// A window that never activates, receives clicks, or becomes part of the next model input.
 @MainActor
-final class ScreenCardPanel: NSPanel {
-  private let label = NSTextField(wrappingLabelWithString: "")
-
-  init() {
+class AnnotationPanel: NSPanel {
+  init(shadow: Bool) {
     super.init(contentRect: .zero, styleMask: [.nonactivatingPanel, .borderless], backing: .buffered, defer: false)
     level = .statusBar
     collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]
     isOpaque = false
     backgroundColor = .clear
-    hasShadow = true
+    hasShadow = shadow
     ignoresMouseEvents = true
     hidesOnDeactivate = false
     isReleasedWhenClosed = false
+  }
+}
+
+/// A coloured box over part of the screen, with what it says in its top corner.
+final class MarkPanel: AnnotationPanel {
+  private let label = NSTextField(wrappingLabelWithString: "")
+  private let box = NSView()
+
+  init() {
+    super.init(shadow: false)
+    box.wantsLayer = true
+    box.layer?.cornerRadius = 5
+    box.layer?.borderWidth = 1.5
+    label.font = .systemFont(ofSize: 13, weight: .semibold)
+    label.textColor = .white
+    label.maximumNumberOfLines = 3
+    let shadow = NSShadow()
+    shadow.shadowColor = .black.withAlphaComponent(0.85)
+    shadow.shadowBlurRadius = 3
+    label.shadow = shadow
+    box.addSubview(label)
+    contentView = box
+  }
+
+  /// `frame` is in AppKit's coordinates.
+  func place(_ card: ScreenCard, in frame: CGRect) {
+    let colour = ScreenCard.colours[card.colour ?? ""] ?? .systemYellow
+    box.layer?.backgroundColor = colour.withAlphaComponent(0.25).cgColor
+    box.layer?.borderColor = colour.withAlphaComponent(0.9).cgColor
+    label.stringValue = card.text
+    setFrame(frame, display: true)
+    let room = CGSize(width: max(0, frame.width - 12), height: max(0, frame.height - 8))
+    let height = min(room.height, label.sizeThatFits(NSSize(width: room.width, height: 1000)).height)
+    label.frame = CGRect(x: 6, y: frame.height - 4 - height, width: room.width, height: height)
+  }
+}
+
+final class ScreenCardPanel: AnnotationPanel {
+  private let label = NSTextField(wrappingLabelWithString: "")
+
+  init() {
+    super.init(shadow: true)
     let material = NSVisualEffectView()
     material.material = .popover
     material.state = .active

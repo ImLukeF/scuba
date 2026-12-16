@@ -45,7 +45,8 @@ struct ReplyTests {
     #expect(actions[1]["x"] as? Double == 640 && actions[1]["y"] as? Double == 400)
     #expect(actions[2]["text"] as? String == "New Folder" && actions[2]["count"] as? Int == 2)
     #expect(actions[3]["button"] as? String == "right")
-    #expect(actions[4]["fromRef"] as? String == "e4" && actions[4]["toX"] as? Double == 100 && actions[4]["toY"] as? Double == 200)
+    let points = actions[4]["points"] as? [[String: Any]] ?? []
+    #expect(points.count == 2 && points[0]["ref"] as? String == "e4" && points[1]["x"] as? Double == 100 && points[1]["y"] as? Double == 200)
     #expect(actions[5]["option"] as? String == "7:00pm")
     #expect(actions[6]["text"] as? String == "a b")
   }
@@ -67,6 +68,66 @@ struct ReplyTests {
     #expect(nearest(to: label, in: [field(250, 8, "far"), field(80, 8, "beside"), field(10, 34, "below")])?.name == "beside")
     #expect(nearest(to: label, in: [field(10, 80, "further"), field(10, 34, "below"), field(300, 34, "elsewhere")])?.name == "below")
     #expect(nearest(to: label, in: [field(300, 200, "elsewhere")]) == nil)
+  }
+
+  @Test(arguments: [1, 4, 500]) func pastedLinesArriveExactlyAsWritten(size: Int) {
+    let code = "def water(ml):\n    return {\n        \"ml\": ml,\n    }\n\nlook"
+    let reader = read("click e2\npaste\n\(code)\n/paste\nkey cmd+s\ndone", every: size)
+    #expect(reader.actions.map { $0["type"] as? String } == ["click_ref", "paste", "key"])
+    #expect(reader.actions[1]["text"] as? String == code)
+    #expect(reader.commands[1] == "paste (6 lines)" && reader.ending == .done)
+    let open = read("paste\na = 1\nlook", every: size)
+    #expect(open.actions.first?["text"] as? String == "a = 1" && open.ending == .look)
+  }
+
+  @Test func keysAndButtonsAreHeldForTheMouse() {
+    let actions = read("shift+click e5\nmiddle+drag 1 2 3 4\nshift+middle+drag 1 2 3 4 5 6\nctrl+scroll 9 9 200\nmove 5 6\nkey cmd+shift+s\nlook").actions
+    #expect(actions[0]["ref"] as? String == "e5" && actions[0]["hold"] as? [String] == ["shift"])
+    #expect(actions[1]["button"] as? String == "middle" && heldKeys(actions[1]).isEmpty)
+    #expect(actions[2]["button"] as? String == "middle" && heldKeys(actions[2]) == .maskShift)
+    #expect((actions[2]["points"] as? [[String: Any]])?.count == 3)
+    #expect(heldKeys(actions[3]) == .maskControl && actions[3]["dy"] as? Int == 200)
+    #expect(actions[4]["x"] as? Double == 5 && actions[4]["hold"] == nil)
+    #expect(actions[5]["combo"] as? String == "cmd+shift+s")
+  }
+
+  @Test func picturesSayWhichPartAndWhere() {
+    let reader = read("snap\nsnap 1 2 3 4\nsnap e7 ~/Desktop/a b.png\nsnap window \"~/Desktop/c.png\"\nrecord 3 1 2 3 4\nrecord 5\ncamera\nlook 10 20 30 40")
+    let actions = reader.actions
+    #expect(actions[0]["x"] == nil && actions[0]["path"] == nil)
+    #expect(actions[1]["h"] as? Double == 4)
+    #expect(actions[2]["ref"] as? String == "e7" && actions[2]["path"] as? String == "~/Desktop/a b.png")
+    #expect(actions[3]["window"] as? Bool == true && actions[3]["path"] as? String == "~/Desktop/c.png")
+    #expect(actions[4]["seconds"] as? Double == 3 && actions[4]["w"] as? Double == 3)
+    #expect(actions[5]["seconds"] as? Double == 5 && actions[6]["type"] as? String == "camera")
+    #expect(reader.ending == .look && reader.closer?["w"] as? Double == 30)
+  }
+
+  @Test func longWaitsAndSounds() {
+    let actions = read("wait \"Export complete\" 120\nwait \"Step 3\"\nwait sound finger_snapping 60\nlook").actions
+    #expect(actions[0]["text"] as? String == "Export complete" && actions[0]["seconds"] as? Double == 120)
+    #expect(actions[1]["text"] as? String == "Step 3" && actions[1]["seconds"] == nil)
+    #expect(actions[2]["sound"] as? String == "finger_snapping" && actions[2]["seconds"] as? Double == 60)
+  }
+
+  @Test func terminalsAreLockedUntilNamed() throws {
+    let open: [String: Any] = ["type": "open", "target": "Terminal"]
+    #expect(throws: Failure.self) { try guardTerminals(open, asked: ["tidy my Desktop"]) }
+    #expect(throws: Failure.self) { try guardTerminals(["type": "open", "target": "ssh://example.com"], asked: ["hi"]) }
+    try guardTerminals(open, asked: ["open Terminal and list my files", "now sort them"])
+    try guardTerminals(["type": "open", "target": "TextEdit"], asked: ["write a note"])
+    #expect(!isShell(URL(fileURLWithPath: "/System/Applications/TextEdit.app")))
+  }
+
+  @Test func savingNeverReplacesAFile() throws {
+    let folder = FileManager.default.temporaryDirectory.appendingPathComponent("scuba-\(UUID().uuidString)")
+    try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: folder) }
+    let first = try freshFile(folder.path + "/chart", ending: "png")
+    try Data().write(to: first)
+    #expect(first.lastPathComponent == "chart.png")
+    #expect(try freshFile(folder.path + "/chart.png", ending: "png").lastPathComponent == "chart 2.png")
+    #expect(throws: Failure.self) { try freshFile(folder.path + "/nowhere/chart.png", ending: "png") }
   }
 
   @Test func waitsSayWhatTheyWaitFor() {

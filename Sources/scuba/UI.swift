@@ -10,20 +10,17 @@ final class KeyPanel: NSPanel {
   override var canBecomeMain: Bool { false }
 }
 
-private var shownWindowIDs: [Int] = []
+private var shownWindows: (pill: Int?, notes: [Int]) = (nil, [])
 private let shownLock = NSLock()
 
-/// Scuba's own windows, left out of every screenshot.
-func overlayWindowIDs() -> [Int] {
-  shownLock.lock()
-  defer { shownLock.unlock() }
-  return shownWindowIDs
-}
+/// Scuba's own windows, left out of everything the engine sees.
+func overlayWindowIDs() -> [Int] { shownLock.withLock { [shownWindows.pill].compactMap { $0 } + shownWindows.notes } }
 
-func noteOverlayWindows(_ ids: [Int]) {
-  shownLock.lock()
-  shownWindowIDs = ids.filter { $0 > 0 }
-  shownLock.unlock()
+/// The pill, left out of pictures taken for the user too.
+func overlayPillID() -> Int? { shownLock.withLock { shownWindows.pill } }
+
+private func noteOverlayWindows(pill: Int?, notes: [Int] = []) {
+  shownLock.withLock { shownWindows = (pill.flatMap { $0 > 0 ? $0 : nil }, notes.filter { $0 > 0 }) }
 }
 
 private final class IndicatorHost: NSHostingView<Overlay> {
@@ -37,6 +34,7 @@ final class OverlayWindow {
   private var screen: NSScreen?
   private var cards = NoteBoard.shared.cards
   private var annotations: [ScreenCardPanel] = []
+  private var marks: [MarkPanel] = []
 
   init(model: Model) {
     self.model = model
@@ -97,8 +95,16 @@ final class OverlayWindow {
     let screens = NSScreen.screens
     guard let top = screens.first?.frame.maxY else { return }
     var occupied = [panel.frame]
+    let coloured = cards.filter { $0.size != nil }
+    while marks.count < coloured.count { marks.append(MarkPanel()) }
+    while marks.count > coloured.count { marks.removeLast().orderOut(nil) }
+    for (mark, card) in zip(marks, coloured) {
+      let size = card.size ?? .zero
+      mark.place(card, in: CGRect(x: card.point.x - size.width / 2, y: top - card.point.y - size.height / 2, width: size.width, height: size.height))
+      if !mark.isVisible { mark.orderFrontRegardless() }
+    }
     var count = 0
-    for card in cards {
+    for card in cards where card.size == nil {
       let point = CGPoint(x: card.point.x, y: top - card.point.y)
       guard let display = screens.first(where: { $0.frame.insetBy(dx: -0.01, dy: -0.01).contains(point) }) else { continue }
       if annotations.count == count { annotations.append(ScreenCardPanel()) }
@@ -109,13 +115,13 @@ final class OverlayWindow {
       count += 1
     }
     while annotations.count > count { annotations.removeLast().orderOut(nil) }
-    noteOverlayWindows([panel.windowNumber] + annotations.map { $0.windowNumber })
+    noteOverlayWindows(pill: panel.windowNumber, notes: (marks + annotations).map(\.windowNumber))
   }
 
   private func hide() {
-    for annotation in annotations { annotation.orderOut(nil) }
+    for annotation in marks + annotations { annotation.orderOut(nil) }
     panel.orderOut(nil)
-    noteOverlayWindows([])
+    noteOverlayWindows(pill: nil)
   }
 }
 
