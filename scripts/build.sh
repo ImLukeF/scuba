@@ -1,6 +1,8 @@
 #!/bin/bash
 # Builds Scuba.app into build/. With --install, puts it in /Applications and links the `scuba` command into
 # ~/.local/bin. Signs with SCUBA_SIGN (a codesigning identity) when set, so macOS keeps its permissions between builds.
+# With --release (needs SCUBA_SIGN set to a Developer ID identity), notarizes and staples it and writes
+# build/Scuba-<version>.zip, using the App Store Connect key named in ~/.appstoreconnect/asc.env.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 swift build -c release
@@ -36,8 +38,25 @@ cat > "$app/Contents/Info.plist" <<PLIST
 </dict>
 </plist>
 PLIST
-codesign --force --sign "${SCUBA_SIGN:--}" "$app"
+if [[ -n "${SCUBA_SIGN:-}" ]]; then
+  codesign --force --options runtime --timestamp --entitlements scripts/entitlements.plist --sign "$SCUBA_SIGN" "$app"
+else
+  codesign --force --sign - "$app"
+fi
 echo "Built $app ($version)"
+if [[ "${1:-}" == "--release" ]]; then
+  [[ -n "${SCUBA_SIGN:-}" ]] || { echo "Set SCUBA_SIGN to a Developer ID identity to release." >&2; exit 1; }
+  source "$HOME/.appstoreconnect/asc.env"
+  zip="build/Scuba-$version.zip"
+  rm -f "$zip"
+  ditto -c -k --keepParent "$app" "$zip"
+  xcrun notarytool submit "$zip" --wait \
+    --key "$HOME/.appstoreconnect/private_keys/AuthKey_$ASC_KEY_ID.p8" --key-id "$ASC_KEY_ID" --issuer "$ASC_ISSUER_ID"
+  xcrun stapler staple "$app"
+  rm -f "$zip"
+  ditto -c -k --keepParent "$app" "$zip"
+  echo "Released $zip"
+fi
 if [[ "${1:-}" == "--install" ]]; then
   osascript -e 'quit app id "app.heyparley.scuba"' 2>/dev/null || true
   sleep 0.5

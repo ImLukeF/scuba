@@ -13,7 +13,10 @@ It doesn't talk back. It shows what it's doing beside a small indicator at the t
 
 ## Install
 
-Needs macOS 14 or later and Xcode (or the Swift 6 toolchain).
+Needs macOS 14 or later. Download `Scuba-<version>.zip` from the
+[latest release](https://github.com/ImLukeF/scuba/releases/latest), unzip it and drag `Scuba.app` into Applications.
+
+Or build it yourself with Xcode (or the Swift 6 toolchain):
 
 ```sh
 scripts/build.sh --install
