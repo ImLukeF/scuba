@@ -1,0 +1,38 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Ridge Walk</title>
+<style>
+  body { font: 16px/1.5 system-ui; margin: 32px; color: #1d1d1f; background: #fff; }
+  h1 { margin: 0 0 4px; font-size: 26px; }
+  table { border-collapse: collapse; margin-top: 20px; }
+  td, th { text-align: left; padding: 4px 28px 4px 0; }
+  svg { display: block; margin-top: 20px; width: 900px; height: 300px; }
+</style>
+<h1>Ridge Walk</h1>
+<p>Five days, 60 km. Height in metres along the way.</p>
+<svg id="chart" viewBox="0 0 900 300"></svg>
+<table id="days"><tr><th>Day</th><th>From</th><th>To</th></tr></table>
+<script>
+  // The walk's height, with a mark every 5 km, and where each day starts and ends.
+  const stops = [0, 10, 25, 35, 50, 60];
+  const left = 60, right = 880, top_ = 20, base = 260;
+  const x = (km) => left + (right - left) * km / 60;
+  const y = (m) => base - (base - top_) * m / 2000;
+  const height = (km) => 700 + 500 * Math.sin(km / 7) + 380 * Math.sin(km / 3.1 + 1) + km * 4;
+  const points = Array.from({ length: 241 }, (_, i) => i / 4).map((km) => `${x(km)},${y(height(km))}`);
+  let out = `<polygon points="${x(0)},${base} ${points.join(" ")} ${x(60)},${base}" fill="#e3e6ea"/><polyline points="${points.join(" ")}" fill="none" stroke="#4a5260" stroke-width="2"/>`;
+  for (let km = 0; km <= 60; km += 5) out += `<path d="M${x(km)} ${base}v5" stroke="#888"/><text x="${x(km)}" y="${base + 22}" text-anchor="middle" font-size="13">${km} km</text>`;
+  for (let m = 0; m <= 2000; m += 500) out += `<text x="${left - 8}" y="${y(m) + 4}" text-anchor="end" font-size="13">${m}</text>`;
+  const chart = document.querySelector("#chart");
+  chart.innerHTML = out;
+  document.querySelector("#days").innerHTML += stops.slice(1).map((km, i) => `<tr><td>Day ${i + 1}</td><td>${stops[i]} km</td><td>${km} km</td></tr>`).join("");
+  // Where each day is on the screen, so the suite can check what's put over it.
+  const tell = () => {
+    const box = chart.getBoundingClientRect(), wide = box.width / 900;
+    const days = stops.slice(1).map((km, i) => [screenX + box.left + x(stops[i]) * wide, screenX + box.left + x(km) * wide]);
+    const from = screenY + outerHeight - innerHeight + box.top;
+    fetch("/result", { method: "POST", body: JSON.stringify({ days, top: from, bottom: from + box.height }) });
+  };
+  tell();
+  for (const event of ["scroll", "resize"]) addEventListener(event, tell);
+</script>

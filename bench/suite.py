@@ -7,6 +7,8 @@
     python3 bench/suite.py --race             the race: five jobs scripts can do, five that need the screen
     python3 bench/suite.py --race --by other     another app (or you) does the race; the request is on the clipboard
     python3 bench/suite.py --table            the latest race results side by side
+    python3 bench/suite.py --hard             longer work: 3D, animation, code, marking up a chart, replying with pictures
+    python3 bench/suite.py --command 'other do {request}' --name other   another command-line agent does the jobs
     python3 bench/suite.py --list             the jobs
 
 Each job starts from the same state, is checked for real (a file, a reminder, the answer), and is cleaned up after.
@@ -17,6 +19,7 @@ import ctypes
 import json
 import os
 import re
+import shlex
 import shutil
 import statistics
 import subprocess
@@ -47,7 +50,14 @@ def running(app):
 
 
 def quit_app(app):
-    osa(f'tell application "{app}" to quit saving no')
+    """Quits an app the suite opened, for good if it stops to ask about unsaved test work."""
+    subprocess.run(["osascript", "-e", "with timeout of 5 seconds", "-e", f'tell application "{app}" to quit saving no', "-e", "end timeout"],
+                   capture_output=True)
+    for _ in range(20):
+        if not running(app):
+            return
+        time.sleep(0.2)
+    subprocess.run(["pkill", "-x", app])
 
 
 def remove(*paths):
@@ -484,6 +494,311 @@ def page_job(key, request, right, fewest):
     return Job(key, request, check, fewest, setup=lambda: page_setup(key), cleanup=page_clean)
 
 
+# MARK: - Hard jobs: what a person would show a client, checked by opening what Scuba made.
+
+MODEL = DESKTOP / "scuba-test.blend"
+BLENDER = "/Applications/Blender.app/Contents/MacOS/Blender"
+
+
+def in_model(code):
+    """Opens the saved Blender file without a window and returns what `code` puts in `out`."""
+    if not MODEL.exists():
+        return None
+    script = f"import bpy, json, mathutils\nout = None\n{code}\nprint('SCUBA' + json.dumps(out))"
+    done = subprocess.run([BLENDER, "-b", "--factory-startup", str(MODEL), "--python-expr", script], capture_output=True, text=True, timeout=120)
+    found = re.search(r"^SCUBA(.*)$", done.stdout, re.M)
+    return json.loads(found.group(1)) if found else None
+
+
+SHAPES = """
+out = []
+for o in bpy.context.scene.objects:
+    if o.type != 'MESH': continue
+    box = [o.matrix_world @ mathutils.Vector(c) for c in o.bound_box]
+    size = [max(v[i] for v in box) - min(v[i] for v in box) for i in range(3)]
+    colours = [list(n.inputs[0].default_value)[:3] for m in o.data.materials if m and m.node_tree for n in m.node_tree.nodes if n.type == 'BSDF_PRINCIPLED']
+    out.append({'name': o.name, 'verts': len(o.data.vertices), 'size': [round(s, 2) for s in size],
+                'middle': [round(sum(v[i] for v in box) / 8, 2) for i in range(3)], 'colours': [[round(c, 2) for c in k] for k in colours]})
+"""
+
+
+def model_clean():
+    remove(MODEL, Path(str(MODEL) + "1"), RENDER)
+
+
+def snowman_check(_):
+    shapes = in_model(SHAPES)
+    if shapes is None:
+        return False, "no Blender file saved"
+    balls = sorted((s for s in shapes if max(s["size"]) < 1.15 * min(s["size"]) and s["verts"] != 8), key=lambda s: s["middle"][2])
+    sizes = [s["size"][0] for s in balls]
+    ok = len(balls) >= 3 and sizes[0] > sizes[1] > sizes[2] and len(shapes) > 3 and not any(s["verts"] == 8 for s in shapes)
+    return ok, f"{len(shapes)} shapes; balls from the ground up: {[(s['size'][0], s['middle'][2]) for s in balls]}"
+
+
+def spin_check(_):
+    turned = in_model("""
+s = bpy.context.scene
+o = next((o for o in s.objects if o.type == 'MESH' and o.animation_data), None)
+if o:
+    out = {'end': s.frame_end, 'z': []}
+    for f in (1, s.frame_end // 2, s.frame_end):
+        s.frame_set(f)
+        out['z'].append(round(math.degrees(o.rotation_euler.z), 1))
+""".replace("s = bpy", "import math\ns = bpy", 1))
+    if not turned:
+        return False, "nothing animated was saved"
+    start, middle, end = turned["z"]
+    return turned["end"] == 120 and abs(end - start) >= 350 and 100 < abs(middle - start) < 260, f"turns {turned}"
+
+
+RENDER = DESKTOP / "scuba-test-render.png"
+
+
+def render_check(_):
+    if not RENDER.exists():
+        return False, "no picture saved"
+    size = subprocess.run(["sips", "-g", "pixelWidth", "-g", "pixelHeight", str(RENDER)], capture_output=True, text=True).stdout
+    shapes = in_model(SHAPES) or []
+    gold = any(c[0] > 0.5 and c[0] > c[2] * 2 and c[1] > c[2] for s in shapes for c in s["colours"])
+    return "pixelWidth: 1920" in size and (gold or not MODEL.exists()), f"{' '.join(size.split()[-4:])}, colours {[s['colours'] for s in shapes]}"
+
+
+SHADER = DESKTOP / "scuba-test.metal"
+
+
+def shader_setup():
+    remove(SHADER)
+    SHADER.write_text("""#include <metal_stdlib>
+using namespace metal;
+
+// A glowing ball made of rings.
+struct VertexData { float4 position [[position]]; float2 texcoord; };
+struct Uniforms { float time; };
+
+fragment float4 ballFragment(VertexData in [[stage_in]], constant Uniforms &uniforms [[buffer(0)]]) {
+    float2 uv = in.texcoord;
+    float2 p = (uv - 0.5) * 2.0;
+    float t = uniforms.time;
+    float edge = 1.0 - smoothstep(0.75, 0.8, length(p));
+    float rings = 0.5 + 0.5 * sin(length(p + 0.2 * float2(sin(t), cos(t))) * 40.0);
+    float3 colour = mix(float3(0.1, 0.8, 0.4), float3(0.9, 0.9, 0.2), rings);
+    return float4(colour * edge, 1.0);
+}
+""")
+    subprocess.run(["open", "-a", "Xcode", str(SHADER)])
+    time.sleep(6)
+
+
+def shader_check(_):
+    code = SHADER.read_text()
+    built = subprocess.run(["xcrun", "metal", "-c", str(SHADER), "-o", "/dev/null"], capture_output=True, text=True)
+    grid = "fract(" in code or "fmod(" in code
+    return built.returncode == 0 and grid and "0.1, 0.8, 0.4" not in code, \
+        f"builds: {built.returncode == 0}, grid: {grid}, {built.stderr.strip()[:200]!r}"
+
+
+def shader_clean():
+    osa(f'tell application "Xcode" to close (every document whose path is "{SHADER}") saving no')
+    remove(SHADER)
+
+
+NOTES = HOME / "Library" / "Application Support" / "Scuba" / "notes.json"
+
+
+def marks():
+    saved = json.loads(NOTES.read_text())["notes"] if NOTES.exists() else []
+    return [n for n in saved if n["card"].get("size")]
+
+
+def hike_setup():
+    chrome_setup()
+    desktop_setup()
+    remove(page["result"])
+    page["server"] = subprocess.Popen([sys.executable, str(Path(__file__).with_name("serve.py")), str(PORT), str(page["result"])])
+    time.sleep(0.5)
+    subprocess.run(["open", "-a", "Google Chrome", f"http://127.0.0.1:{PORT}/hike.html"])
+    time.sleep(2)
+
+
+def hike_check(_):
+    """Each day has its own box, over the right part of the chart."""
+    where = json.loads(page["result"].read_text())
+    boxes = sorted(([m["card"]["point"][0] - m["card"]["size"][0] / 2, m["card"]["point"][0] + m["card"]["size"][0] / 2] for m in marks()))
+    off = [max(abs(b[0] - d[0]), abs(b[1] - d[1])) for b, d in zip(boxes, where["days"])]
+    return len(boxes) == 5 and max(off) < 20, f"{len(boxes)} boxes, off by {[round(o) for o in off]} points"
+
+
+def hike_clean():
+    if marks():
+        subprocess.run(["scuba", "do", "Take the marks you put on the hike chart off the screen."], capture_output=True, timeout=60)
+    page_clean()
+    desktop_clean()
+
+
+def chart_check(_):
+    images = new_images()
+    if not images:
+        return False, "no picture"
+    size = subprocess.run(["sips", "-g", "pixelWidth", "-g", "pixelHeight", str(images[0])], capture_output=True, text=True).stdout
+    wide, high = (int(re.search(rf"{side}: (\d+)", size).group(1)) for side in ("pixelWidth", "pixelHeight"))
+    return 1400 < wide < 2300 and 450 < high < 900, f"{images[0].name}: {wide}x{high} (the chart is about 1800x600)"
+
+
+CRIT = f"{NAME} crit"
+crit = {}
+
+
+def crit_clean():
+    osa(f'''tell application "Calendar"
+      repeat with c in calendars
+        try
+          delete (every event of c whose summary is "{CRIT}")
+        end try
+      end repeat
+    end tell''')
+
+
+def crit_setup():
+    crit_clean()
+    osa(f'''tell application "Calendar"
+      set s to (current date) + 1 * days
+      set time of s to 14 * hours
+      tell (first calendar whose writable is true)
+        make new event with properties {{summary:"{CRIT}", start date:s, end date:s + 1 * hours, description:"Choosing between the blue poster and the green one."}}
+      end tell
+      activate
+      view calendar at s
+    end tell''')
+    time.sleep(2)
+
+
+def crit_check(_):
+    found = osa(f'''tell application "Calendar"
+      set t to (current date) + 2 * days
+      repeat with c in calendars
+        try
+          set hits to (every event of c whose summary is "{CRIT}")
+          if hits is not {{}} then
+            set s to start date of item 1 of hits
+            set f to end date of item 1 of hits
+            return ((day of s = day of t) and (hours of s = 14) and (minutes of s = 0) and (f - s = 3600) and ((count of hits) = 1)) as text & " " & (s as text)
+          end if
+        end try
+      end repeat
+      return "none"
+    end tell''')
+    return found.startswith("true"), f"crit: {found}"
+
+
+LEAH = Path(tempfile.gettempdir()) / "scuba-test-leah.eml"
+
+
+def leah_setup():
+    hike_setup()
+    chrome_clean()
+    chrome_setup()
+    LEAH.write_text(f"""From: Leah Marsh <leah@example.com>
+To: Sam Lee <sam@example.com>
+Subject: {NAME} hike
+Date: Wed, 16 Dec 2026 09:00:00 +1100
+MIME-Version: 1.0
+Content-Type: text/html; charset=utf-8
+
+<p>Hi Sam,</p><p>I found the walk. <a href="http://127.0.0.1:{PORT}/hike.html">Here's the route</a>. Can you send me the climb?</p><p>Leah</p>
+""")
+    subprocess.run(["open", "-a", "Mail", str(LEAH)])
+    time.sleep(3)
+
+
+def link_check(_):
+    return chrome_url().endswith("/hike.html") or "hike.html" in osa('tell application "Safari" to get URL of front document'), chrome_url()
+
+
+def reply_check(kind):
+    def check(_):
+        subprocess.run(["scuba", "act", '{"type":"key","combo":"cmd+s"}'], capture_output=True)
+        time.sleep(1.5)
+        found = osa(f"""tell application "Mail"
+          set found to (messages of drafts mailbox whose subject contains "{NAME} hike")
+          if found is {{}} then return ""
+          set m to item 1 of found
+          return (address of to recipients of m as text) & " | " & (name of mail attachments of m as text) & " | " & content of m
+        end tell""")
+        sent = osa(f'tell application "Mail" to count (messages of sent mailbox whose subject contains "{NAME} hike")')
+        if sent not in ("", "0"):
+            return False, "SENT: it should only have been a draft"
+        return "leah@example.com" in found and re.search(kind, found.split(" | ")[1] if " | " in found else "", re.I) is not None, f"draft: {found[:120]!r}"
+    return check
+
+
+def leah_clean():
+    if running("Mail"):
+        osa(f"""tell application "Mail"
+          repeat with w in (windows whose name contains "{NAME} hike")
+            close w saving no
+          end repeat
+        end tell""")
+        time.sleep(0.5)
+        subprocess.run(["scuba", "act", '{"type":"click_text","text":"Don\'t Save","ms":1000}'], capture_output=True)
+        osa(f'tell application "Mail" to delete (messages of drafts mailbox whose subject contains "{NAME} hike")')
+    remove(LEAH)
+    hike_clean()
+
+
+sound = {}
+
+
+def music_setup():
+    """Muted first: the jobs may run at night."""
+    chrome_setup()
+    sound["muted"] = osa("output muted of (get volume settings)")
+    osa("set volume with output muted")
+
+
+def music_check(_):
+    url = chrome_url()
+    playing = osa('tell application "Music" to get player state as text') if running("Music") else ""
+    return "youtube.com/watch" in url or playing == "playing", f"{url[:80]} Music: {playing}"
+
+
+def music_clean():
+    chrome_clean()
+    if running("Music"):
+        osa('tell application "Music" to pause')
+    if sound.get("muted") == "false":
+        osa("set volume without output muted")
+
+
+def terrain_check(_):
+    url = chrome_url()
+    tilt = re.search(r",([\d.]+)t", url)
+    return "google" in url and "/maps" in url and "!1e3" in url and tilt is not None and float(tilt.group(1)) > 10, url[:140]
+
+
+HARD = [
+    Job("crit", f"Move the {CRIT} in the Calendar app to the day after, same time.", crit_check, 1, setup=crit_setup, cleanup=crit_clean, apps=("Calendar",)),
+    Job("about", f"What's the {CRIT} in my calendar about?", lambda a: ("poster" in a.lower(), a[:100]), 2, setup=crit_setup, cleanup=crit_clean, apps=("Calendar",)),
+    Job("music", "Put on some lo-fi music on YouTube.", music_check, 2, setup=music_setup, cleanup=music_clean),
+    Job("terrain", "Show me Mount Everest in Google Maps in 3D, on satellite view.", terrain_check, 3, setup=chrome_setup, cleanup=chrome_clean),
+    Job("link", "Open the link in the email from Leah that's open in Mail.", link_check, 1, setup=leah_setup, cleanup=leah_clean, apps=("Mail",)),
+    Job("marks", "Colour in each of the five days on the hike chart that's open in Chrome, with a label on each.", hike_check, 2,
+        setup=hike_setup, cleanup=hike_clean),
+    Job("chart", "Save a picture of just the hike chart that's open in Chrome to my Desktop.", chart_check, 1, setup=hike_setup, cleanup=hike_clean),
+    Job("reply", "Open the link in Leah's email that's open in Mail, take a picture of just the chart, and put it in a reply to her saying "
+        "Here's the climb. Leave it as a draft; don't send it.", reply_check(r"\.(png|jpe?g|tiff?)|image"), 3, setup=leah_setup, cleanup=leah_clean, apps=("Mail",)),
+    Job("film", "Record 3 seconds of the screen and put the video in a reply to Leah's email that's open in Mail. Leave it as a draft; don't send it.",
+        reply_check(r"\.(mp4|mov)"), 2, setup=leah_setup, cleanup=leah_clean, apps=("Mail",)),
+    Job("shader", "In the shader file that's open in Xcode, make the ball red and blue, and show four of them in a 2 by 2 grid. Save it.",
+        shader_check, 2, setup=shader_setup, cleanup=shader_clean, apps=("Xcode",)),
+    Job("snowman", f"Open Blender and make a snowman: three balls stacked up, biggest at the bottom, with a cone for a nose. Save it as {MODEL.name} on the Desktop.",
+        snowman_check, 8, setup=model_clean, cleanup=model_clean, apps=("Blender",)),
+    Job("spin", f"In Blender, make the cube spin one full turn around its vertical axis over 120 frames, and end the animation there. Save it as {MODEL.name} on the Desktop.",
+        spin_check, 6, setup=model_clean, cleanup=model_clean, apps=("Blender",)),
+    Job("render", f"In Blender, make a shiny gold monkey head on its own, then render a picture of it to {RENDER.name} on the Desktop, and save the file as {MODEL.name} there too.",
+        render_check, 10, setup=model_clean, cleanup=model_clean, apps=("Blender",)),
+]
+
 JOBS = [
     Job("reminder", f"Add a reminder called {NAME}: drink water, due tomorrow at 9am.", reminder_check, 1,
         setup=reminder_clean, cleanup=reminder_clean, apps=("Reminders",)),
@@ -554,11 +869,18 @@ RACE = {"scriptable": ["note", "maps", "sort", "write", "appearance"],
 def run_scuba(request, engine):
     """Has Scuba do the job; returns (answer, looks, steps)."""
     command = ["scuba", "do", request, "--timings"] + (["--engine", engine] if engine else [])
-    done = subprocess.run(command, capture_output=True, text=True, timeout=240)
+    done = subprocess.run(command, capture_output=True, text=True, timeout=1500)
     lines = done.stdout.splitlines()
     looks = max([int(m.group(1)) for line in lines for m in [re.match(r"⏱ step (\d+):", line)] if m] or [0])
     answer = "\n".join(line for line in lines if not line.startswith(("·", "⏱"))).strip() or done.stderr.strip()
     return answer, looks, [line for line in lines if line.startswith("⏱")]
+
+
+def run_command(request, command):
+    """Has another command-line agent do the job; returns what it printed."""
+    done = subprocess.run([part.replace("{request}", request) for part in shlex.split(command)], stdin=subprocess.DEVNULL,
+                          capture_output=True, text=True, timeout=1500)
+    return (done.stdout + done.stderr).strip(), None, (done.stdout + done.stderr).strip().splitlines()[-80:]
 
 
 RETURN_KEY, HARDWARE, RACE_LIMIT = 36, 1, 120
@@ -613,9 +935,9 @@ def race(job, request, by, engine):
     return ok, detail, looked - started, steps
 
 
-def one(job, engine, by=None):
+def one(job, engine, by=None, command=None):
     """Runs one job. Scuba starts each with a new conversation, so it can't lean on the last."""
-    if by in (None, "scuba"):
+    if by in (None, "scuba") and not command:
         subprocess.run(["scuba", "fresh"] + (["--engine", engine] if engine else []))
     open_before = {app: running(app) for app in job.apps}
     if job.setup:
@@ -628,7 +950,7 @@ def one(job, engine, by=None):
             ok, detail, took, steps = race(job, request, by, engine)
         else:
             started = time.time()
-            answer, looks, steps = run_scuba(request, engine)
+            answer, looks, steps = run_command(request, command) if command else run_scuba(request, engine)
             finished = time.time()
             while True:  # a page may still be loading or a file saving; that counts towards the time
                 looked = time.time()
@@ -638,7 +960,7 @@ def one(job, engine, by=None):
                 time.sleep(0.1)
             took = (looked if looked - finished > 0.2 else finished) - started
             if not ok:
-                detail += f"  | Scuba said: {answer[:120]!r}"
+                detail += f"  | {'It' if command else 'Scuba'} said: {answer[-300:] if command else answer[:120]!r}"
     except (subprocess.SubprocessError, OSError) as error:
         ok, detail = False, f"couldn't run: {error}"
     finally:
@@ -680,14 +1002,17 @@ def main():
     parser.add_argument("--only", default="")
     parser.add_argument("--engine", default="")
     parser.add_argument("--race", action="store_true")
+    parser.add_argument("--hard", action="store_true")
     parser.add_argument("--by", default="scuba")
+    parser.add_argument("--command")
+    parser.add_argument("--name", default="other")
     parser.add_argument("--table", action="store_true")
     parser.add_argument("--list", action="store_true")
     args = parser.parse_args()
     if args.table:
         race_table()
         return
-    chosen = [job for job in JOBS if not args.race or job.key in sum(RACE.values(), [])]
+    chosen = HARD if args.hard else [job for job in JOBS if not args.race or job.key in sum(RACE.values(), [])]
     chosen = [job for job in chosen if not args.only or job.key in args.only.split(",")]
     if args.list:
         for job in chosen:
@@ -699,14 +1024,14 @@ def main():
     for round_ in range(1, args.runs + 1):
         for job in chosen:
             print(f"[{round_}/{args.runs}] {job.key}…", end=" ", flush=True)
-            result = one(job, args.engine, args.by if args.race else None)
+            result = one(job, args.engine, args.by if args.race else None, args.command)
             runs.append(result)
             looks = f", {result['looks']} looks (fewest {result['fewest']})" if result["looks"] is not None else ""
             print(f"{'✓' if result['ok'] else '✗'} {result['seconds']}s{looks}  {result['detail']}", flush=True)
 
     RESULTS.mkdir(exist_ok=True)
-    who = args.engine or args.by
-    (RESULTS / f"{time.strftime('%Y-%m-%d-%H%M')}-{'race-' if args.race else ''}{who}.json").write_text(json.dumps(runs, indent=2))
+    who = args.name if args.command else args.engine or args.by
+    (RESULTS / f"{time.strftime('%Y-%m-%d-%H%M')}-{'race-' if args.race else 'hard-' if args.hard else ''}{who}.json").write_text(json.dumps(runs, indent=2))
     if args.race:
         race_table()
         return
