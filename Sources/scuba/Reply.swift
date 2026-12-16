@@ -36,7 +36,11 @@ struct ReplyReader {
   /// The reply is over, so its last line is too.
   mutating func finish() {
     endLine()
-    if case .answer(let text) = ending { ending = .answer(text.trimmingCharacters(in: .whitespacesAndNewlines)) }
+    guard case .answer(let text) = ending else { return }
+    var lines = text.trimmingCharacters(in: .whitespacesAndNewlines).components(separatedBy: "\n")
+    // An answer is an ending already; a "done" under it isn't part of what the user reads.
+    if lines.count > 1, ["done", "look"].contains(lines.last) { lines.removeLast() }
+    ending = .answer(lines.joined(separator: "\n").trimmingCharacters(in: .whitespacesAndNewlines))
   }
 
   private static func typing(_ line: String) -> (rest: Substring, submit: Bool)? {
@@ -61,6 +65,10 @@ struct ReplyReader {
     actions.append(action)
   }
 
+  private static let verbs: Set<String> = [
+    "click", "double", "right", "type", "enter", "fill", "pick", "key", "open", "wait", "scroll", "drag", "watch",
+  ]
+
   private mutating func endLine() {
     defer { line = ""; typed = 0 }
     if let (rest, submit) = Self.typing(line), ending == nil {
@@ -81,9 +89,10 @@ struct ReplyReader {
     case "note": notes.append(Self.placed(rest))
     case "hint": hints.append(Self.placed(rest))
     case "unnote": removeNotes.append(rest)
-    default:
+    case _ where Self.verbs.contains(verb):
       run(Self.action(verb, rest))
       commands.append(text)
+    default: break  // Thinking aloud, like "saw the event on 17 December".
     }
   }
 
@@ -121,8 +130,17 @@ struct ReplyReader {
       if verb == "double" { target["count"] = 2 }
       if verb == "right" { target["button"] = "right" }
       return target
-    case "fill": return ["type": "fill", "ref": words.first ?? "", "text": words.count > 1 ? unescaped(words[1][...]) : ""]
-    case "pick": return ["type": "pick", "ref": words.first ?? "", "option": words.count > 1 ? unquoted(words[1]) : ""]
+    case "fill", "pick":
+      var field: [String: Any] = ["type": verb]
+      var what = words.count > 1 ? words[1] : ""
+      if rest.hasPrefix("\""), let end = rest.dropFirst().firstIndex(of: "\"") {
+        field["name"] = String(rest[rest.index(after: rest.startIndex)..<end])
+        what = rest[rest.index(after: end)...].trimmingCharacters(in: .whitespaces)
+      } else {
+        field["ref"] = words.first ?? ""
+      }
+      field[verb == "fill" ? "text" : "option"] = verb == "fill" ? unescaped(what[...]) : unquoted(what)
+      return field
     case "key": return ["type": "key", "combo": rest]
     case "open":
       let parts = rest.components(separatedBy: " | ")

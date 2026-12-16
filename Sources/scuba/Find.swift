@@ -26,7 +26,7 @@ func openMenus() -> [AXUIElement] {
 func collectWithMenus(_ window: AXUIElement?, limit: Int, budget: Double, text: Bool, maxTextLines: Int = 180) -> CollectResult {
   let menus = openMenus().flatMap { collect(window: $0, limit: limit, budget: 0.1).elements }
   let found = window.map { collect(window: $0, limit: limit, budget: budget, collectText: text, maxTextLines: maxTextLines) }
-  return CollectResult(elements: Array((menus + (found?.elements ?? [])).prefix(limit)), text: found?.text ?? [])
+  return CollectResult(elements: Array((menus + (found?.elements ?? [])).prefix(limit)), text: found?.text ?? [], snippets: found?.snippets ?? [])
 }
 
 /// The controls and visible text of the front app's focused window and open menus, read now.
@@ -113,7 +113,40 @@ private func waitLimit(_ action: [String: Any], default seconds: Double) -> Doub
   min(max(Double((action["ms"] as? Int) ?? Int(seconds * 1000)) / 1000, 0.1), 10)
 }
 
-/// Clicks the control that says `text` once it's on screen.
+/// Words on screen that say `text`. Not everything that can be clicked is a control.
+private func words(saying text: String, in found: CollectResult, exactly: Bool = false) -> Ref? {
+  best(text, in: found.snippets, exactly: exactly) { [$0.text] }.map {
+    Ref(element: $0.element, frame: $0.frame, role: kAXStaticTextRole, name: "\"\($0.text)\"")
+  }
+}
+
+let fieldRoles: Set<String> = [kAXTextFieldRole, kAXTextAreaRole, kAXComboBoxRole, kAXIncrementorRole]
+let dropdownRoles: Set<String> = [kAXPopUpButtonRole, kAXMenuButtonRole, kAXComboBoxRole]
+
+/// The field or dropdown an action means: by its ref, or by its name once it's on screen.
+func field(_ action: [String: Any], of roles: Set<String>) throws -> Ref {
+  guard let name = action["name"] as? String else { return try lookup(action["ref"]) }
+  var target: Ref?
+  waitUntil(seconds: waitLimit(action, default: 3)) {
+    guard let now = frontWindowNow() else { return false }
+    let fields = CollectResult(elements: now.elements.filter { roles.contains($0.0.role) }, text: [])
+    target = best(name, in: fields.elements) { _, item in ["label", "placeholder"].compactMap { item[$0] as? String } }?.0
+      ?? words(saying: name, in: now).flatMap { nearest(to: $0.frame, in: fields.elements.map(\.0)) }
+    return target != nil || Pulse.current?.still(for: 1.2) == true
+  }
+  guard let target else { throw fail("Nothing called \"\(name)\" to fill in showed up in the front window.") }
+  return target
+}
+
+/// The field a label belongs to: the next one along on its line, else the first one under it.
+func nearest(to label: CGRect, in fields: [Ref]) -> Ref? {
+  let along = fields.filter { $0.frame.minY < label.maxY && $0.frame.maxY > label.minY && $0.frame.minX >= label.midX }
+  if let next = along.min(by: { $0.frame.minX < $1.frame.minX }) { return next }
+  let under = fields.filter { $0.frame.minY >= label.midY && $0.frame.minX < label.maxX && $0.frame.maxX > label.minX }
+  return under.min { $0.frame.minY < $1.frame.minY }
+}
+
+/// Clicks whatever says `text` once it's on screen: a control, a menu, or failing those, the words themselves.
 func clickText(_ action: [String: Any], hud: Bool) throws -> String {
   let text = action["text"] as? String ?? ""
   var target: Ref?
@@ -121,9 +154,12 @@ func clickText(_ action: [String: Any], hud: Bool) throws -> String {
   waitUntil(seconds: waitLimit(action, default: 3)) {
     let now = frontWindowNow()
     target = now.flatMap { control(saying: text, in: $0, exactly: true) } ?? menuBarItem(saying: text)
-    // Something that only mentions the words will do once the thing that says them has had time to show up.
-    if target == nil, Date().timeIntervalSince(started) > 0.6 { target = now.flatMap { control(saying: text, in: $0) } }
-    return target != nil
+    // Words, or something that only mentions them, will do once the control that says them has had time to show up.
+    if target == nil, Date().timeIntervalSince(started) > 0.3 { target = now.flatMap { words(saying: text, in: $0, exactly: true) } }
+    if target == nil, Date().timeIntervalSince(started) > 0.6 {
+      target = now.flatMap { control(saying: text, in: $0) ?? words(saying: text, in: $0) }
+    }
+    return target != nil || Pulse.current?.still(for: 1.2) == true
   }
   guard let target else { throw fail("Nothing saying \"\(text)\" showed up in the front window.") }
   if hud {

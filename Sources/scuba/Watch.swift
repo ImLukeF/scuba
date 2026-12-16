@@ -257,6 +257,11 @@ final class Pulse: @unchecked Sendable {
   /// Something is about to be done, and the screen should react.
   func act() { lock.withLock { acted = CACurrentMediaTime() } }
 
+  /// Whether nothing has changed for this long since the last thing done, so nothing more is coming.
+  func still(for seconds: TimeInterval) -> Bool {
+    lock.withLock { watcher != nil && CACurrentMediaTime() - max(changed, acted ?? 0) > seconds }
+  }
+
   /// Waits for the screen to react to the last thing done, then for it to hold still. False when it never reacted.
   func settle(atMost longest: Double = 1) -> Bool {
     guard lock.withLock({ watcher != nil }) else {
@@ -269,7 +274,7 @@ final class Pulse: @unchecked Sendable {
       let (changed, start) = lock.withLock { (changed, acted ?? 0) }
       if changed < start {
         if now - max(from, start) > min(longest, 0.6) { return false }
-      } else if now - changed > 0.08 || now - from > longest {
+      } else if now - changed > 0.12 || now - from > longest {
         return true
       }
       usleep(8_000)

@@ -1,4 +1,5 @@
 import Foundation
+import ApplicationServices
 import Testing
 @testable import scuba
 
@@ -49,6 +50,25 @@ struct ReplyTests {
     #expect(actions[6]["text"] as? String == "a b")
   }
 
+  @Test func fieldsAndDropdownsCanGoByName() {
+    let actions = read("fill \"Save As\" Budget 2027\npick \"Paper Size\" US Letter\npick \"Format\" \"PNG\"\nfill \"Notes\"\ndone").actions
+    #expect(actions.map { $0["name"] as? String } == ["Save As", "Paper Size", "Format", "Notes"])
+    #expect(actions[0]["text"] as? String == "Budget 2027" && actions[0]["ref"] == nil)
+    #expect(actions[1]["option"] as? String == "US Letter")
+    #expect(actions[2]["option"] as? String == "PNG")
+    #expect(actions[3]["text"] as? String == "")
+  }
+
+  @Test func aLabelBelongsToTheFieldBesideItOrBelow() {
+    func field(_ x: Double, _ y: Double, _ name: String) -> Ref {
+      Ref(element: AXUIElementCreateSystemWide(), frame: CGRect(x: x, y: y, width: 100, height: 20), role: "AXTextField", name: name)
+    }
+    let label = CGRect(x: 10, y: 10, width: 60, height: 16)
+    #expect(nearest(to: label, in: [field(250, 8, "far"), field(80, 8, "beside"), field(10, 34, "below")])?.name == "beside")
+    #expect(nearest(to: label, in: [field(10, 80, "further"), field(10, 34, "below"), field(300, 34, "elsewhere")])?.name == "below")
+    #expect(nearest(to: label, in: [field(300, 200, "elsewhere")]) == nil)
+  }
+
   @Test func waitsSayWhatTheyWaitFor() {
     let actions = read("wait\nwait \"Inbox\"\nwait app Notes\nwait change\nwait change 1 2 3 4 9\nwatch 5 1 2 3 4\nlook").actions
     #expect(actions.map { $0["type"] as? String } == ["wait", "wait_for", "wait_for", "wait_for_change", "wait_for_change", "watch"])
@@ -65,7 +85,8 @@ struct ReplyTests {
   }
 
   @Test func aLineThatIsNotACommandFailsInsteadOfBeingGuessedAt() {
-    #expect(read("I'll click it").actions[0]["type"] as? String == "unknown")
+    #expect(read("saw the event on 17 December\nI'll click it\ndone").actions.isEmpty)
+    #expect(read("answer 271 GB free\ndone").ending == .answer("271 GB free"))
     #expect(read("scroll down").actions[0]["type"] as? String == "unknown")
   }
 

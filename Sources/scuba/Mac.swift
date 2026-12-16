@@ -305,6 +305,7 @@ let readableTextRoles: Set<String> = [
 ]
 
 struct TextSnippet {
+  let element: AXUIElement
   let text: String
   let frame: CGRect
   let y: CGFloat
@@ -314,6 +315,8 @@ struct TextSnippet {
 struct CollectResult {
   let elements: [(Ref, [String: Any])]
   let text: [String]
+  /// The same text piece by piece, each with where it is.
+  var snippets: [TextSnippet] = []
 }
 
 struct Ref {
@@ -431,8 +434,8 @@ func collect(
   var snippets: [TextSnippet] = []
   var snippetOrder = 0
   var visited = 0
-  var stack: [(AXUIElement, Int, Bool)] = [(window, 0, false)]
-  while let (element, depth, inWebParent) = stack.popLast() {
+  var stack: [(AXUIElement, Int, Bool, Bool)] = [(window, 0, false, false)]
+  while let (element, depth, inWebParent, inTarget) = stack.popLast() {
     visited += 1
     if visited > 8000 || Date().timeIntervalSince(start) > budget { break }
     var raw: CFArray?
@@ -450,7 +453,11 @@ func collect(
     if let origin = axPoint(value(5)), let size = axSize(value(6)) { frame = CGRect(origin: origin, size: size) }
     // Something wholly outside the window is scrolled away; its children are too.
     if let frame, frame.width > 0, frame.height > 0, !windowFrame.isInfinite, !frame.intersects(windowFrame), depth > 0 { continue }
-    if actionableRoles.contains(role), let frame, frame.width >= 2, frame.height >= 2 {
+    var isTarget = inTarget
+    // A picture with a name is a target of its own (a file's icon, a photo) unless it's part of one, like a button's
+    // icon, or too small to be more than decoration.
+    let isPicture = role == kAXImageRole && !inTarget && min(frame?.width ?? 0, frame?.height ?? 0) >= 20 && clip(axString(value(2)) ?? axString(value(3)), 1) != nil
+    if actionableRoles.contains(role) || isPicture, let frame, frame.width >= 2, frame.height >= 2 {
       let enabled = (value(8) as? Bool) ?? true
       let title = clip(axString(value(2)), 80)
       let description = clip(axString(value(3)), 80)
@@ -459,6 +466,7 @@ func collect(
       // Rows and cells with nothing to say are layout, not targets.
       let quiet = (role == kAXRowRole || role == kAXCellRole) && title == nil && description == nil && text == nil
       if enabled && !quiet {
+        isTarget = true
         var item: [String: Any] = ["role": role]
         if let s = axString(value(1)) { item["subrole"] = s }
         if let label = title ?? description { item["label"] = label }
@@ -493,18 +501,18 @@ func collect(
         if role == kAXTextAreaRole, rawText.contains("\n") {
           for (idx, sub) in rawText.split(whereSeparator: \.isNewline).prefix(maxTextLines).enumerated() {
             if let cleaned = cleanTextSnippet(String(sub)) {
-              snippets.append(TextSnippet(text: cleaned, frame: frame, y: frame.minY + CGFloat(idx) * 10, order: snippetOrder))
+              snippets.append(TextSnippet(element: element, text: cleaned, frame: frame, y: frame.minY + CGFloat(idx) * 10, order: snippetOrder))
               snippetOrder += 1
             }
           }
         } else if let cleaned = cleanTextSnippet(rawText) {
-          snippets.append(TextSnippet(text: cleaned, frame: frame, y: frame.minY, order: snippetOrder))
+          snippets.append(TextSnippet(element: element, text: cleaned, frame: frame, y: frame.minY, order: snippetOrder))
           snippetOrder += 1
         }
       }
     }
     if depth < 60, let children = value(7) as? [AXUIElement] {
-      for child in children.reversed() { stack.append((child, depth + 1, inWeb)) }
+      for child in children.reversed() { stack.append((child, depth + 1, inWeb, isTarget)) }
     }
   }
   found.sort { a, b in
@@ -512,7 +520,7 @@ func collect(
     return ay == by ? a.0.frame.minX < b.0.frame.minX : ay < by
   }
   let visibleLines = collectText ? formatVisibleText(snippets, maxLines: maxTextLines, maxChars: maxTextChars) : []
-  return CollectResult(elements: Array(found.prefix(limit)), text: visibleLines)
+  return CollectResult(elements: Array(found.prefix(limit)), text: visibleLines, snippets: snippets)
 }
 
 // MARK: - Window list
@@ -1433,10 +1441,10 @@ func guiStep(_ action: [String: Any], showHud: Bool) throws -> [String: Any] {
     try typeText(action["text"] as? String ?? "", submit: (action["submit"] as? Bool) ?? false)
     return ["done": "typed"]
   case "fill":
-    try fill(try lookup(action["ref"]), with: action["text"] as? String ?? "")
+    try fill(try field(action, of: fieldRoles), with: action["text"] as? String ?? "")
     return ["done": "filled"]
   case "pick":
-    try pick(action["option"] as? String ?? "", from: try lookup(action["ref"]))
+    try pick(action["option"] as? String ?? "", from: try field(action, of: dropdownRoles))
     return ["done": "picked"]
   case "key":
     for combo in (action["combo"] as? String ?? "").split(separator: " ") {

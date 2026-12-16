@@ -342,8 +342,8 @@ def image_check(_):
 def desktop_clean():
     if desktop["before"] is None:
         return
-    for path in set(DESKTOP.iterdir()) - desktop["before"]:
-        remove(path)
+    for path in set(DESKTOP.iterdir()) - desktop["before"]:  # to the Bin: anything could have turned up meanwhile
+        osa(f'tell application "Finder" to delete (POSIX file "{path}" as alias)')
     desktop["before"] = None
 
 
@@ -487,7 +487,7 @@ def page_job(key, request, right, fewest):
 JOBS = [
     Job("reminder", f"Add a reminder called {NAME}: drink water, due tomorrow at 9am.", reminder_check, 1,
         setup=reminder_clean, cleanup=reminder_clean, apps=("Reminders",)),
-    Job("event", f"Add a calendar event called {NAME} lunch tomorrow from 12:30 to 1:30pm.", event_check, 1,
+    Job("event", f"Add an event called {NAME} lunch to the Calendar app, tomorrow from 12:30 to 1:30pm.", event_check, 1,
         setup=event_clean, cleanup=event_clean, apps=("Calendar",)),
     Job("note", f"Make a new note in Notes called {NAME} that says Gym at 6.", note_check, 1,
         setup=note_clean, cleanup=note_clean, apps=("Notes",)),
@@ -552,13 +552,13 @@ RACE = {"scriptable": ["note", "maps", "sort", "write", "appearance"],
 # MARK: - Running
 
 def run_scuba(request, engine):
-    """Has Scuba do the job; returns (answer, looks)."""
+    """Has Scuba do the job; returns (answer, looks, steps)."""
     command = ["scuba", "do", request, "--timings"] + (["--engine", engine] if engine else [])
     done = subprocess.run(command, capture_output=True, text=True, timeout=240)
     lines = done.stdout.splitlines()
     looks = max([int(m.group(1)) for line in lines for m in [re.match(r"⏱ step (\d+):", line)] if m] or [0])
     answer = "\n".join(line for line in lines if not line.startswith(("·", "⏱"))).strip() or done.stderr.strip()
-    return answer, looks
+    return answer, looks, [line for line in lines if line.startswith("⏱")]
 
 
 RETURN_KEY, HARDWARE, RACE_LIMIT = 36, 1, 120
@@ -628,7 +628,7 @@ def one(job, engine, by=None):
             ok, detail, took, steps = race(job, request, by, engine)
         else:
             started = time.time()
-            answer, looks = run_scuba(request, engine)
+            answer, looks, steps = run_scuba(request, engine)
             finished = time.time()
             while True:  # a page may still be loading or a file saving; that counts towards the time
                 looked = time.time()
