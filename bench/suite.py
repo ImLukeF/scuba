@@ -1033,7 +1033,7 @@ def incognito_setup():
 
 def incognito_clean():
     for wid in incognito_ids() - chrome_windows.get("before", set()):
-        osa_js(f'var c = Application("Google Chrome"); c.windows().forEach(function (w) {{ if (w.id() === {wid}) w.close(); }})')
+        osa_js(f'var c = Application("Google Chrome"); c.windows().forEach(function (w) {{ if (String(w.id()) === "{wid}") w.close(); }})')
 
 
 muted = {}
