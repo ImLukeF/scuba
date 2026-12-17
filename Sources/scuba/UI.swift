@@ -238,6 +238,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
       DispatchQueue.main.async {
         guard let self else { return }
         if kind == "hotkey" { self.model.hotkey() }
+        if kind == "carry_on" { self.model.carryOn() }
         if kind == "takeover", isTakeoverTripped() { self.model.escape() }
       }
     }

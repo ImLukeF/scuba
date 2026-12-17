@@ -58,8 +58,8 @@ struct ScreenCard: Equatable, Codable {
 }
 
 /// What Scuba has put on screen. Notes you asked for stay until you ask for them to go, whatever else Scuba
-/// does, and are saved so they come back after Scuba quits. Hints Scuba adds itself go at your next request, when you
-/// close Scuba's box, or when you clear the screen.
+/// does, and are saved so they come back after Scuba quits. Hints Scuba adds itself go once you click or type, at your
+/// next request, or when you clear the screen.
 final class NoteBoard {
   static let shared = NoteBoard(file: Config.folder.appendingPathComponent("notes.json"))
 

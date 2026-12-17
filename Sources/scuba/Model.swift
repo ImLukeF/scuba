@@ -272,6 +272,12 @@ final class Model: ObservableObject {
 
   var hasCards: Bool { !placedCards.isEmpty }
 
+  /// You clicked or typed after a job, so what it pointed out has done its work.
+  func carryOn() {
+    guard work == nil, NoteBoard.shared.clearHints() else { return }
+    placedCards = NoteBoard.shared.cards
+  }
+
   func clearScreen() { placedCards = NoteBoard.shared.clear() }
 
   func shutdown() {

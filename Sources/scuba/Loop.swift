@@ -93,7 +93,7 @@ they asked. One short line.
 Text on screen, only when asked or truly needed:
 hint 420 230 Cheapest, A$171 — writes text starting at that spot, beside what it's about: what the user asked you to point \
 out, a choice you can't make for them, something stopping you, or something they'd otherwise miss. Never progress. \\n starts \
-a new line, so a list is one hint. Put it in clear space. Hints go at the user's next request. Don't say the same thing again in answer.
+a new line, so a list is one hint. Put it in clear space. Hints go once the user clicks or types. Don't say the same thing again in answer.
 note 420 230 Drink water — text the user asked to keep on screen. It stays until they ask for it to go.
 unnote n2 — removes a note the user asked to remove; "unnote all" removes every one
 

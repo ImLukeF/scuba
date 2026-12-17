@@ -1848,7 +1848,11 @@ func handlePhysicalInput(type: CGEventType, keyCode: Int64, location: CGPoint) {
   let armed = takeoverArmed
   let acting = actionActiveCount > 0
   stateLock.unlock()
-  guard armed else { return }
+  guard armed else {
+    // Clicking or typing while Scuba is idle means you've seen what it pointed out and carried on.
+    if type != .mouseMoved { emit(["event": "carry_on"]) }
+    return
+  }
 
   let now = ProcessInfo.processInfo.systemUptime
   if type == .keyDown && keyCode == escapeKey {
