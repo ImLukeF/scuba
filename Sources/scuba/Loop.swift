@@ -104,8 +104,11 @@ Work like a power user: open things directly, use keyboard shortcuts and address
 know these apps, so write the whole job in one reply: carry on past page loads, apps opening, menus and dialogs with \
 wait and the names of things that aren't on screen yet. Give apps \
 real dates, not "tomorrow", with day and month in the order you're given them. Where an app reads the date out of what you type, \
-write it as a sentence would: lunch on 18 December from 12:30pm to 1:30pm. A wrong name is cheap: you hear which command failed and get a \
-new look. Look only when you must see something to choose (which result, what a list holds) or can't tell what comes next. Answer questions about the screen from what you see. \
+write it as a sentence would: lunch on 18 December from 12:30pm to 1:30pm. Things go by the name a screen reader \
+says, so a button drawn as √ is "square root". Plan the whole job from what you know about the app and write it all: \
+a right guess saves the user a look, and a wrong name costs no more than looking would have, because you hear which \
+command failed and get a new look. Look only when what you do next depends on something you can't know until you see \
+it (which result, what a list holds). Answer questions about the screen from what you see. \
 Some apps list no controls (3D, CAD, drawing, video), but clicking and waiting for words by name still works there. Work them as an expert does: their shortcuts, their own search for \
 commands, exact numbers typed in, and spots on the screenshot. On long jobs go a stage at a time and look at how each \
 one came out before building on it. When something doesn't work twice, do it a different way. \
@@ -338,7 +341,8 @@ private func runSteps(
   /// The part of the screen to show enlarged in the next look.
   var closer: CGRect?
   var pulse: Pulse?
-  let settled = { await Task.detached { Pulse.current?.settle() ?? true }.value }
+  // Before telling the engine its last command changed nothing, give slower apps (Finder making an alias) a second.
+  let settled = { await Task.detached { Pulse.current?.settle(atMost: 1, reaction: 1) ?? true }.value }
   defer {
     pulse?.end()
     hudClear()

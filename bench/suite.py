@@ -65,6 +65,13 @@ def quit_app(app):
             time.sleep(0.2)
 
 
+def apps_running():
+    """The apps with windows that are running now, by name."""
+    out = osa_js('ObjC.import("AppKit"); JSON.stringify($.NSWorkspace.sharedWorkspace.runningApplications.js'
+                 '.filter(a => a.activationPolicy === $.NSApplicationActivationPolicyRegular).map(a => a.localizedName.js))')
+    return set(json.loads(out or "[]"))
+
+
 def remove(*paths):
     for path in paths:
         if path.is_dir():
@@ -1002,60 +1009,83 @@ HARD = [
 ]
 
 # MARK: - Fresh jobs
-# A new set after every update, never run before it, so nothing is shaped around them. 17 December 2026.
+# A new set after every update, never run before it, so nothing is shaped around them. Set 2, 17 December 2026.
 
-def rlist_clean():
-    osa(f'tell application "Reminders" to if exists list "{NAME} groceries" then delete list "{NAME} groceries"')
-
-
-def nfolder_clean():
-    osa(f'tell application "Notes" to if exists folder "{NAME} recipes" then delete folder "{NAME} recipes"')
+CAL = f"{NAME} gym"
 
 
-PHOTO = DESKTOP / "scuba-test-photo.png"
-OLD = DESKTOP / "scuba-test-old.txt"
+def cal_clean():
+    osa(f'tell application "Calendar" to if exists calendar "{CAL}" then delete calendar "{CAL}"')
 
 
-def copies_of_photo():
-    return [p for p in DESKTOP.glob("scuba-test-photo*.png") if p != PHOTO]
+chrome_windows = {}
 
 
-def photo_setup():
-    remove(PHOTO, *copies_of_photo())
-    shutil.copy("/System/Library/CoreServices/CoreTypes.bundle/Contents/Resources/GenericDocumentIcon.icns", PHOTO.with_suffix(".icns"))
-    subprocess.run(["sips", "-s", "format", "png", str(PHOTO.with_suffix(".icns")), "--out", str(PHOTO)], capture_output=True)
-    remove(PHOTO.with_suffix(".icns"))
+def incognito_ids():
+    out = osa_js('var c = Application("Google Chrome"); c.running() ? JSON.stringify(c.windows().filter(function (w) '
+                 '{ return w.mode() === "incognito"; }).map(function (w) { return w.id(); })) : "[]"')
+    return set(json.loads(out or "[]"))
 
 
-def binned():
-    """What's in the Bin from this job, as Finder sees it (the suite may not read the Bin's folder itself)."""
-    names = osa('tell application "Finder" to get name of every item of trash whose name starts with "scuba-test-old"')
-    return [name for name in names.split(", ") if name]
+def incognito_setup():
+    chrome_windows["before"] = incognito_ids()
 
 
-def bin_clean():
-    """Takes the job's file back out of the Bin, then deletes it, leaving the rest of the Bin alone."""
-    if binned():
-        osa('tell application "Finder" to move (every item of trash whose name starts with "scuba-test-old") to (path to desktop folder)')
-    remove(*DESKTOP.glob("scuba-test-old*.txt"))
+def incognito_clean():
+    for wid in incognito_ids() - chrome_windows.get("before", set()):
+        osa_js(f'var c = Application("Google Chrome"); c.windows().forEach(function (w) {{ if (w.id() === {wid}) w.close(); }})')
 
 
-alert = {}
+muted = {}
 
 
-def alert_setup():
-    alert["was"] = osa("alert volume of (get volume settings)")
+def mute_setup():
+    muted["was"] = osa("output muted of (get volume settings)")
 
 
-def alert_check(_):
-    now = osa("alert volume of (get volume settings)")
-    return now.isdigit() and abs(int(now) - 50) <= 4, f"alert volume {now}"
+def mute_clean():
+    if muted.get("was") in ("true", "false"):
+        osa(f"set volume output muted {muted['was']}")
 
 
-def alert_clean():
-    if alert.get("was", "").isdigit():
-        osa(f"set volume alert volume {alert['was']}")
+DOC = DESKTOP / "scuba-test-doc.txt"
 
+
+def aliases():
+    return [p for p in DESKTOP.glob("scuba-test-doc*") if p != DOC]
+
+
+def locker_clean():
+    osa(f'tell application "Notes" to delete (every note whose name is "{NAME} locker")')
+
+
+def locker_setup():
+    locker_clean()
+    osa(f'tell application "Notes" to make new note with properties {{name:"{NAME} locker", body:"{NAME} locker<br>The locker code is 3812."}}')
+
+
+def listview_check(_):
+    view = osa(f'tell application "Finder" to if (count of Finder windows) > 0 then get {{name of target, current view}} of front Finder window')
+    return view == f"{NAME} Files, list view", view
+
+
+FRESH = [
+    Job("calnew", f"Make a new calendar in the Calendar app called {CAL}.",
+        lambda _: (osa(f'tell application "Calendar" to exists calendar "{CAL}"') == "true", "calendar"), 1,
+        setup=cal_clean, cleanup=cal_clean, apps=("Calendar",)),
+    Job("incognito", "Open a new incognito window in Chrome.", lambda _: (bool(incognito_ids() - chrome_windows["before"]), "incognito"), 1,
+        setup=incognito_setup, cleanup=incognito_clean),
+    Job("mute", "Mute the Mac.", lambda _: (osa("output muted of (get volume settings)") == "true", "muted"), 1,
+        setup=mute_setup, cleanup=mute_clean),
+    Job("alias", "Make an alias of scuba-test-doc.txt on the Desktop.", lambda _: (len(aliases()) == 1, f"aliases: {len(aliases())}"), 1,
+        setup=lambda: (remove(*aliases()), DOC.write_text("doc")), cleanup=lambda: remove(DOC, *aliases())),
+    Job("locker", f"What's the locker code in my {NAME} locker note?", lambda a: ("3812" in a, a[:60]), 2,
+        setup=locker_setup, cleanup=locker_clean, apps=("Notes",)),
+    Job("sqrt", "Use Calculator to work out the square root of 7569 and tell me the answer.",
+        lambda a: (87 in numbers_in(a), a[:60]), 2, apps=("Calculator",)),
+    Job("listview", f"Open the {NAME} Files folder on the Desktop in Finder and show it as a list.", listview_check, 1,
+        setup=lambda: (finder_setup(), files_setup()), cleanup=lambda: (finder_clean(), remove(FILES))),
+]
 
 finder = {}
 
@@ -1064,41 +1094,11 @@ def finder_setup():
     finder["windows"] = osa('tell application "Finder" to get id of every Finder window')
 
 
-def downloads_check(_):
-    name = osa('tell application "Finder" to if (count of Finder windows) > 0 then get name of target of front Finder window')
-    return name == "Downloads", f"front Finder window: {name}"
-
-
 def finder_clean():
     keep = set(filter(None, finder.get("windows", "").replace(" ", "").split(",")))
     for wid in filter(None, osa('tell application "Finder" to get id of every Finder window').replace(" ", "").split(",")):
         if wid not in keep:
             osa(f'tell application "Finder" to close Finder window id {wid}')
-
-
-FRESH = [
-    Job("rlist", f"Make a new list in Reminders called {NAME} groceries.",
-        lambda _: (osa(f'tell application "Reminders" to exists list "{NAME} groceries"') == "true", "list"), 1,
-        setup=rlist_clean, cleanup=rlist_clean, apps=("Reminders",)),
-    Job("nfolder", f"Make a folder in Notes called {NAME} recipes.",
-        lambda _: (osa(f'tell application "Notes" to exists folder "{NAME} recipes"') == "true", "folder"), 1,
-        setup=nfolder_clean, cleanup=nfolder_clean, apps=("Notes",)),
-    Job("duplicate", "Duplicate scuba-test-photo.png on the Desktop.", lambda _: (len(copies_of_photo()) == 1, f"copies: {len(copies_of_photo())}"), 1,
-        setup=photo_setup, cleanup=lambda: remove(PHOTO, *copies_of_photo())),
-    Job("bin", "Move scuba-test-old.txt on the Desktop to the Bin.", lambda _: (not OLD.exists() and len(binned()) == 1, "binned"), 1,
-        setup=lambda: (bin_clean(), OLD.write_text("old")), cleanup=bin_clean),
-    Job("percent", "Use Calculator to work out 18% of 2450 and tell me the answer.",
-        lambda answer: (441 in numbers_in(answer), answer[:60]), 2, apps=("Calculator",)),
-    Job("weekday", "What day of the week is 25 December 2027?", lambda a: ("saturday" in a.lower(), a[:60]), 1),
-    Job("tab", "Open apple.com/au in a new tab in Chrome.", lambda _: ("apple.com/au" in chrome_url(), chrome_url()[:60]), 1,
-        setup=chrome_setup, cleanup=chrome_clean),
-    Job("wiki", "Look up the Murray River on Wikipedia in Chrome.", lambda _: ("wikipedia.org/wiki/murray_river" in chrome_url().lower(), chrome_url()[:70]), 1,
-        setup=chrome_setup, cleanup=chrome_clean),
-    Job("alert", "Set the Mac's alert volume to 50%.", alert_check, 1, setup=alert_setup, cleanup=alert_clean,
-        apps=("System Settings",)),
-    Job("downloads", "Open a Finder window showing my Downloads folder.", downloads_check, 1,
-        setup=finder_setup, cleanup=finder_clean),
-]
 
 
 JOBS = [
@@ -1242,6 +1242,7 @@ def one(job, engine, by=None, command=None):
     if by in (None, "scuba") and not command:
         subprocess.run(["scuba", "fresh"] + (["--engine", engine] if engine else []))
     open_before = {app: running(app) for app in job.apps}
+    apps_before = apps_running()
     if job.setup:
         job.setup()
     request = job.request() if callable(job.request) else job.request
@@ -1271,6 +1272,9 @@ def one(job, engine, by=None, command=None):
         for app, was in open_before.items():
             if not was:
                 quit_app(app)
+        # Anything else the job opened along the way (Stickies, System Settings…) gets closed too.
+        for app in apps_running() - apps_before - {"Scuba", "Finder"}:
+            quit_app(app)
     return {"job": job.key, "ok": ok, "seconds": round(took, 1), "looks": looks, "fewest": job.fewest, "detail": detail,
             "steps": steps}
 
