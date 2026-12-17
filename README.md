@@ -1,6 +1,12 @@
 # Scuba
 
-A quiet helper for your Mac. Press **Control+Space**, say what you want, and Scuba reads the screen and works your apps.
+**The free, open-source Skydive alternative for Mac.** Press **Control+Space**, say what you want, and Scuba reads the
+screen and works your apps. It runs on the Claude Code or Codex plan you already pay for. No API key, no account.
+
+<p>
+  <a href="https://github.com/ImLukeF/scuba/releases/latest"><img src="https://img.shields.io/badge/Download-Scuba%20for%20Mac-black?style=for-the-badge&logo=apple" alt="Download Scuba for Mac"></a>
+</p>
+
 It doesn't talk back. It shows what it's doing beside a small indicator at the top of the screen.
 
 - **Ask or tell.** "What does this error mean?" "Start a new note called Gym."
@@ -62,6 +68,9 @@ Two tests of how fast Scuba sees and acts: `scripts/bench.sh reaction` (click a 
 Scuba take it, and prints the score.
 `python3 bench/suite.py` runs real Mac jobs (a reminder, Finder work, a PDF export, a web form and more), checks each
 one really happened, times it, counts Scuba's looks against the fewest needed, and tidies up. `--runs 3` takes medians.
+
+`--fresh` runs the newest set of jobs. A new set is written after every update and never run before it, so nothing
+is shaped around the tests.
 
 `--hard` runs longer work: 3D modelling, animation and rendering, changing code, marking up a chart, and replying to an
 email with a picture or a recording.
