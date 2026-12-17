@@ -7,6 +7,8 @@ screen and works your apps. It runs on the Claude Code or Codex plan you already
   <a href="https://github.com/ImLukeF/scuba/releases/latest"><img src="https://img.shields.io/badge/Download-Scuba%20for%20Mac-black?style=for-the-badge&logo=apple" alt="Download Scuba for Mac"></a>
 </p>
 
+![Scuba finding the three cheapest flights, in real time](docs/demo.gif)
+
 It doesn't talk back. It shows what it's doing beside a small indicator at the top of the screen.
 
 - **Ask or tell.** "What does this error mean?" "Start a new note called Gym."
