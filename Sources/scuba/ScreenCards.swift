@@ -72,8 +72,9 @@ struct ScreenCard: Equatable, Codable {
   }
 }
 
-/// The text Scuba has put on screen. Notes you asked for stay until you ask for them to go, whatever else Scuba
-/// does, and are saved so they come back after Scuba quits. Hints Scuba added itself go at your next request.
+/// What Scuba has put on screen. Notes you asked for stay until you ask for them to go, whatever else Scuba
+/// does, and are saved so they come back after Scuba quits. Hints and marks point at what's on screen now, so they go at
+/// your next request, when you close Scuba's box, or when you clear the screen.
 final class NoteBoard {
   static let shared = NoteBoard(file: Config.folder.appendingPathComponent("notes.json"))
 
@@ -108,7 +109,13 @@ final class NoteBoard {
     }
   }
 
-  /// Takes the hints off; true when there were some.
+  /// Takes everything off, notes too.
+  func clear() -> [ScreenCard] {
+    _ = clearHints()
+    return change(adding: [], removing: ["all"])
+  }
+
+  /// Takes the hints and marks off; true when there were some.
   func clearHints() -> Bool {
     lock.withLock {
       defer { hints.removeAll() }
@@ -120,7 +127,7 @@ final class NoteBoard {
   func describe() -> String {
     lock.withLock {
       saved.notes.isEmpty ? "" : "\nNotes you've put on screen (hidden from the screenshot): "
-        + saved.notes.map { "\($0.id) \"\($0.card.text)\"" + ($0.card.size == nil ? "" : " (\($0.card.colour ?? "") mark)") }.joined(separator: "; ")
+        + saved.notes.map { "\($0.id) \"\($0.card.text)\"" }.joined(separator: "; ")
     }
   }
 }

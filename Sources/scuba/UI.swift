@@ -298,6 +298,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     model.changeEngine()
   }
 
+  @objc func clearScreen() { model.clearScreen() }
+
   @objc func askPermissions() {
     _ = requestPermission("accessibility")
     _ = requestPermission("screenRecording")
@@ -327,6 +329,7 @@ extension AppDelegate: NSMenuDelegate {
     menu.addItem(withTitle: "Ask (Control+Space)", action: #selector(ask), keyEquivalent: "").target = self
     menu.addItem(withTitle: "Type a Request", action: #selector(askType), keyEquivalent: "").target = self
     menu.addItem(withTitle: "Ask About Part of the Screen", action: #selector(askRegion), keyEquivalent: "").target = self
+    if model.hasCards { menu.addItem(withTitle: "Clear the Screen", action: #selector(clearScreen), keyEquivalent: "").target = self }
     menu.addItem(.separator())
     let engines = NSMenuItem(title: "Engine", action: nil, keyEquivalent: "")
     let list = NSMenu()

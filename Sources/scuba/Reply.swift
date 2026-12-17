@@ -116,7 +116,7 @@ struct ReplyReader {
     case "done": ending = .done
     case "answer": ending = .answer(rest + "\n")
     case "note": notes.append(Self.placed(rest))
-    case "mark": notes.append(Self.marked(rest))
+    case "mark": hints.append(Self.marked(rest))
     case "hint": hints.append(Self.placed(rest))
     case "unnote": removeNotes.append(rest)
     case _ where Self.verbs.contains(verb):

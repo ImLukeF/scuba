@@ -265,9 +265,14 @@ final class Model: ObservableObject {
       work.cancel()
       tripTakeover(reason: "escape")
     } else {
+      if NoteBoard.shared.clearHints() { placedCards = NoteBoard.shared.cards }
       close()
     }
   }
+
+  var hasCards: Bool { !placedCards.isEmpty }
+
+  func clearScreen() { placedCards = NoteBoard.shared.clear() }
 
   func shutdown() {
     work?.cancel()

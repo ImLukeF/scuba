@@ -94,8 +94,8 @@ Text on screen, only when asked or truly needed:
 note 420 230 Best price — writes text starting at that spot, only when the user asks for it. \\n starts a new line, so a \
 list is one note. Put it in clear space near what it's about. It stays until they ask for it to go.
 mark 100 200 300 80 blue Monday — a see-through coloured box over that part, with a label if you give one, to point \
-out or colour-code what's there. red, orange, yellow, green, blue, purple, pink or gray. It stays like a note.
-unnote n2 — removes a note the user asked to remove; "unnote all" removes every one, marks too
+out or colour-code what's there. red, orange, yellow, green, blue, purple, pink or gray. It goes at the user's next request.
+unnote n2 — removes a note the user asked to remove; "unnote all" removes every one
 hint 420 230 Your password goes here — your own words beside what they're about: a choice you can't make for the user, \
 something stopping you, or something they'd otherwise miss. Never progress. Hints go at the user's next request. \
 Don't say the same thing again in answer.
