@@ -1009,82 +1009,64 @@ HARD = [
 ]
 
 # MARK: - Fresh jobs
-# A new set after every update, never run before it, so nothing is shaped around them. Set 2, 17 December 2026.
+# A new set after every update, never run before it, so nothing is shaped around them. Set 3, 17 December 2026: the
+# faceoff with freefall.
 
-CAL = f"{NAME} gym"
-
-
-def cal_clean():
-    osa(f'tell application "Calendar" to if exists calendar "{CAL}" then delete calendar "{CAL}"')
+def shopping_clean():
+    osa(f'tell application "Notes" to delete (every note whose name is "{NAME} shopping")')
 
 
-chrome_windows = {}
+def shopping_check(_):
+    body = osa(f'tell application "Notes" to get plaintext of (first note whose name is "{NAME} shopping")').lower()
+    return all(item in body for item in ("milk", "eggs", "bread")), f"note: {body[:60]!r}"
 
 
-def incognito_ids():
-    out = osa_js('var c = Application("Google Chrome"); c.running() ? JSON.stringify(c.windows().filter(function (w) '
-                 '{ return w.mode() === "incognito"; }).map(function (w) { return w.id(); })) : "[]"')
-    return set(json.loads(out or "[]"))
+DENTIST = f"{NAME}: call the dentist"
 
 
-def incognito_setup():
-    chrome_windows["before"] = incognito_ids()
+def dentist_clean():
+    osa(f'tell application "Reminders" to delete (every reminder whose name is "{DENTIST}")')
 
 
-def incognito_clean():
-    for wid in incognito_ids() - chrome_windows.get("before", set()):
-        osa_js(f'var c = Application("Google Chrome"); c.windows().forEach(function (w) {{ if (String(w.id()) === "{wid}") w.close(); }})')
+def dentist_check(_):
+    due = osa(f'tell application "Reminders" to get due date of (first reminder whose name is "{DENTIST}")')
+    return "Friday, 18 December 2026 at 10:00" in due or "Friday, 18 December 2026 at 10:00:00" in due, due[:60]
 
 
-muted = {}
+ARCHIVE = DESKTOP / f"{NAME} archive"
+LOOSE = DESKTOP / "scuba-test-a.txt"
 
 
-def mute_setup():
-    muted["was"] = osa("output muted of (get volume settings)")
+def haikus():
+    return [p for p in DESKTOP.glob("scuba-test-haiku*")]
 
 
-def mute_clean():
-    if muted.get("was") in ("true", "false"):
-        osa(f"set volume output muted {muted['was']}")
-
-
-DOC = DESKTOP / "scuba-test-doc.txt"
-
-
-def aliases():
-    return [p for p in DESKTOP.glob("scuba-test-doc*") if p != DOC]
-
-
-def locker_clean():
-    osa(f'tell application "Notes" to delete (every note whose name is "{NAME} locker")')
-
-
-def locker_setup():
-    locker_clean()
-    osa(f'tell application "Notes" to make new note with properties {{name:"{NAME} locker", body:"{NAME} locker<br>The locker code is 3812."}}')
-
-
-def listview_check(_):
-    view = osa(f'tell application "Finder" to if (count of Finder windows) > 0 then get {{name of target, current view}} of front Finder window')
-    return view == f"{NAME} Files, list view", view
+def haiku_check(_):
+    found = haikus()
+    if not found:
+        return False, "no file"
+    text = subprocess.run(["textutil", "-convert", "txt", "-stdout", str(found[0])], capture_output=True, text=True).stdout
+    lines = [line for line in text.splitlines() if line.strip()]
+    return len(lines) >= 3, f"{found[0].name}: {len(lines)} lines"
 
 
 FRESH = [
-    Job("calnew", f"Make a new calendar in the Calendar app called {CAL}.",
-        lambda _: (osa(f'tell application "Calendar" to exists calendar "{CAL}"') == "true", "calendar"), 1,
-        setup=cal_clean, cleanup=cal_clean, apps=("Calendar",)),
-    Job("incognito", "Open a new incognito window in Chrome.", lambda _: (bool(incognito_ids() - chrome_windows["before"]), "incognito"), 1,
-        setup=incognito_setup, cleanup=incognito_clean),
-    Job("mute", "Mute the Mac.", lambda _: (osa("output muted of (get volume settings)") == "true", "muted"), 1,
-        setup=mute_setup, cleanup=mute_clean),
-    Job("alias", "Make an alias of scuba-test-doc.txt on the Desktop.", lambda _: (len(aliases()) == 1, f"aliases: {len(aliases())}"), 1,
-        setup=lambda: (remove(*aliases()), DOC.write_text("doc")), cleanup=lambda: remove(DOC, *aliases())),
-    Job("locker", f"What's the locker code in my {NAME} locker note?", lambda a: ("3812" in a, a[:60]), 2,
-        setup=locker_setup, cleanup=locker_clean, apps=("Notes",)),
-    Job("sqrt", "Use Calculator to work out the square root of 7569 and tell me the answer.",
-        lambda a: (87 in numbers_in(a), a[:60]), 2, apps=("Calculator",)),
-    Job("listview", f"Open the {NAME} Files folder on the Desktop in Finder and show it as a list.", listview_check, 1,
-        setup=lambda: (finder_setup(), files_setup()), cleanup=lambda: (finder_clean(), remove(FILES))),
+    Job("shopping", f"Make a new note in Notes called {NAME} shopping with milk, eggs and bread on separate lines.", shopping_check, 1,
+        setup=shopping_clean, cleanup=shopping_clean, apps=("Notes",)),
+    Job("dentist", f"Add a reminder called {DENTIST}, due this Friday at 10am.", dentist_check, 1,
+        setup=dentist_clean, cleanup=dentist_clean, apps=("Reminders",)),
+    Job("archive", f"Make a folder called {NAME} archive on the Desktop and move scuba-test-a.txt into it.",
+        lambda _: ((ARCHIVE / "scuba-test-a.txt").exists() and not LOOSE.exists(), "moved"), 1,
+        setup=lambda: (remove(ARCHIVE), LOOSE.write_text("a")), cleanup=lambda: remove(ARCHIVE, LOOSE)),
+    Job("hours", "Use Calculator to work out 365 times 24 and tell me the answer.", lambda a: (8760 in numbers_in(a), a[:60]), 2,
+        apps=("Calculator",)),
+    Job("koalas", "Search Google Images for koalas in Chrome.",
+        lambda _: (("udm=2" in chrome_url() or "tbm=isch" in chrome_url()) and "koala" in chrome_url().lower(), chrome_url()[:70]), 1,
+        setup=chrome_setup, cleanup=chrome_clean),
+    Job("hobart", "Open the Wikipedia page for Tasmania in Chrome, then go to the page for its capital city from there.",
+        lambda _: ("wikipedia.org/wiki/hobart" in chrome_url().lower(), chrome_url()[:70]), 2, setup=chrome_setup, cleanup=chrome_clean),
+    Job("haiku", "Open TextEdit, write a haiku about the ocean, and save it to the Desktop as scuba-test-haiku.", haiku_check, 2,
+        setup=lambda: remove(*haikus()), cleanup=lambda: remove(*haikus()), apps=("TextEdit",)),
 ]
 
 finder = {}
