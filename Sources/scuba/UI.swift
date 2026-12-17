@@ -36,7 +36,7 @@ final class OverlayWindow {
   let model: Model
   private var screen: NSScreen?
   private var cards = NoteBoard.shared.cards
-  private var shown: [(card: ScreenCard, panel: AnnotationPanel)] = []
+  private var shown: [(card: ScreenCard, panel: ScreenCardPanel)] = []
 
   init(model: Model) {
     self.model = model
@@ -98,24 +98,16 @@ final class OverlayWindow {
   private func placeCards(new: Bool = false) {
     let screens = NSScreen.screens
     guard let top = screens.first?.frame.maxY else { return }
-    var before = shown, occupied = [panel.frame], swept = 0
+    var before = shown, occupied = [panel.frame]
     shown = []
     for card in cards {
       let point = CGPoint(x: card.point.x, y: top - card.point.y)
       guard let display = screens.first(where: { $0.frame.insetBy(dx: -0.01, dy: -0.01).contains(point) }) else { continue }
       let kept = before.firstIndex { $0.card == card }.map { before.remove(at: $0).panel }
-      let box = kept ?? (card.size == nil ? ScreenCardPanel(card) : MarkPanel(card))
-      if let text = box as? ScreenCardPanel {
-        text.place(at: point, in: display.visibleFrame.insetBy(dx: 6, dy: 6), avoiding: occupied)
-        occupied.append(text.card)
-        if kept == nil, new { text.write() }
-      } else if let size = card.size {
-        box.setFrame(CGRect(x: point.x - size.width / 2, y: point.y - size.height / 2, width: size.width, height: size.height), display: true)
-        if kept == nil, new {
-          (box as? MarkPanel)?.write(after: Double(swept) * 0.14)
-          swept += 1
-        }
-      }
+      let box = kept ?? ScreenCardPanel(card)
+      box.place(at: point, in: display.visibleFrame.insetBy(dx: 6, dy: 6), avoiding: occupied)
+      occupied.append(box.card)
+      if kept == nil, new { box.write() }
       if !box.isVisible { box.orderFrontRegardless() }
       shown.append((card, box))
     }

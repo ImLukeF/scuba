@@ -23,24 +23,6 @@ struct ScreenCardsTests {
     #expect(cropped.first?.point == CGPoint(x: 720, y: 300))
   }
 
-  @Test func marksCoverTheirPartOfTheScreenUntilTheNextRequest() throws {
-    let reader = {
-      var reader = ReplyReader()
-      reader.add("mark 320 180 640 360 blue Day 1\nmark 0 0 100 100 red\nmark 1270 710 900 900 green edge\ndone")
-      reader.finish()
-      return reader
-    }()
-    let marks = ScreenCard.resolve(reader.hints, screen: shot, region: nil)
-    #expect(marks.count == 3)
-    #expect(marks[0] == ScreenCard(text: "Day 1", point: CGPoint(x: -960, y: -540), size: CGSize(width: 960, height: 540), colour: "blue"))
-    #expect(marks[1].text.isEmpty && marks[1].colour == "red")
-    #expect(marks[2].size == CGSize(width: 15, height: 15))
-    let board = NoteBoard()
-    #expect(board.change(adding: [], removing: [], hints: marks) == marks)
-    #expect(board.describe().isEmpty)
-    #expect(board.clearHints() && board.cards.isEmpty)
-  }
-
   @Test func notesStayUntilTheyreRemoved() {
     let board = NoteBoard()
     let water = ScreenCard(text: "Water", point: CGPoint(x: 10, y: 10))

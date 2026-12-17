@@ -1,19 +1,10 @@
 import AppKit
 
-/// An annotation in global, top-left-origin display points, tied to the frame the engine saw: text at a spot, or a
-/// see-through coloured box over part of the screen.
+/// Text on screen in global, top-left-origin display points, tied to the frame the engine saw.
 struct ScreenCard: Equatable, Codable {
   let text: String
-  /// Where its text starts, or the middle of a box.
+  /// Where its text starts.
   let point: CGPoint
-  /// How big the part it colours in is; nil for plain text.
-  var size: CGSize?
-  var colour: String?
-
-  static let colours: [String: NSColor] = [
-    "red": .systemRed, "orange": .systemOrange, "yellow": .systemYellow, "green": .systemGreen, "blue": .systemBlue,
-    "purple": .systemPurple, "pink": .systemPink, "gray": .systemGray,
-  ]
 
   static func resolve(_ cards: [[String: Any]], screen: [String: Any], region: Region?) -> [ScreenCard] {
     guard let width = screen["width"] as? Int, let height = screen["height"] as? Int,
@@ -28,16 +19,10 @@ struct ScreenCard: Equatable, Codable {
       bounds = CGRect(x: x, y: y, width: w, height: h)
     }
     return cards.prefix(40).compactMap { item in
-      guard let text = (item["text"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines), let x = item["x"] as? Double, let y = item["y"] as? Double,
+      guard let text = (item["text"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines), !text.isEmpty,
+            let x = item["x"] as? Double, let y = item["y"] as? Double,
             x.isFinite, y.isFinite, x >= 0, y >= 0, x <= Double(width), y <= Double(height) else { return nil }
       let scale = CGSize(width: bounds.width / Double(width), height: bounds.height / Double(height))
-      if let w = item["w"] as? Double, let h = item["h"] as? Double {
-        let box = CGRect(x: bounds.minX + x * scale.width, y: bounds.minY + y * scale.height, width: w * scale.width, height: h * scale.height)
-          .intersection(bounds)
-        guard box.width >= 2, box.height >= 2 else { return nil }
-        return ScreenCard(text: String(text.prefix(500)), point: CGPoint(x: box.midX, y: box.midY), size: box.size, colour: item["colour"] as? String)
-      }
-      guard !text.isEmpty else { return nil }
       let point = CGPoint(x: bounds.minX + min(x * scale.width, bounds.width - 0.5),
                           y: bounds.minY + min(y * scale.height, bounds.height - 0.5))
       return ScreenCard(text: String(text.prefix(500)), point: point)
@@ -73,8 +58,8 @@ struct ScreenCard: Equatable, Codable {
 }
 
 /// What Scuba has put on screen. Notes you asked for stay until you ask for them to go, whatever else Scuba
-/// does, and are saved so they come back after Scuba quits. Hints and marks point at what's on screen now, so they go at
-/// your next request, when you close Scuba's box, or when you clear the screen.
+/// does, and are saved so they come back after Scuba quits. Hints Scuba adds itself go at your next request, when you
+/// close Scuba's box, or when you clear the screen.
 final class NoteBoard {
   static let shared = NoteBoard(file: Config.folder.appendingPathComponent("notes.json"))
 
@@ -115,7 +100,7 @@ final class NoteBoard {
     return change(adding: [], removing: ["all"])
   }
 
-  /// Takes the hints and marks off; true when there were some.
+  /// Takes the hints off; true when there were some.
   func clearHints() -> Bool {
     lock.withLock {
       defer { hints.removeAll() }

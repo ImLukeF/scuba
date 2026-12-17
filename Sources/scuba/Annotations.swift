@@ -1,5 +1,4 @@
-// How notes and highlights look: text that writes itself out with a bubble leading it, its background growing with the
-// words, and coloured boxes that sweep in one after another.
+// How notes look: text that writes itself out with a bubble leading it, its background growing with the words.
 import AppKit
 
 /// A window that never activates, receives clicks, or becomes part of the next model input.
@@ -125,46 +124,4 @@ final class ScreenCardPanel: AnnotationPanel {
   }
 
   func write() { text.write() }
-}
-
-/// A see-through coloured box over part of the screen, with what it says at the top.
-final class MarkPanel: AnnotationPanel {
-  private let fill = CALayer()
-  private let label: WrittenText?
-
-  init(_ card: ScreenCard) {
-    let colour = ScreenCard.colours[card.colour ?? ""] ?? .systemYellow
-    let size = card.size ?? .zero
-    // Darker than the box on a light Mac and lighter on a dark one, so it reads either way.
-    let ink = NSColor(name: nil) { look in
-      let dark = look.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua
-      return colour.blended(withFraction: dark ? 0.35 : 0.4, of: dark ? .white : .black) ?? colour
-    }
-    label = card.text.isEmpty ? nil : WrittenText(card.text, font: .systemFont(ofSize: 13, weight: .medium), colour: ink, widest: max(60, size.width - 8))
-    super.init(shadow: false)
-    let view = NSView(frame: CGRect(origin: .zero, size: size))
-    view.wantsLayer = true
-    fill.backgroundColor = colour.withAlphaComponent(0.24).cgColor
-    fill.anchorPoint = .zero
-    fill.bounds = view.bounds
-    view.layer?.addSublayer(fill)
-    if let label {
-      let wide = label.cardSize, room = WrittenText.margin
-      label.frame = CGRect(x: (size.width - wide.width) / 2 - room, y: size.height - wide.height - 6 - room, width: wide.width + 2 * room, height: wide.height + 2 * room)
-      view.addSubview(label)
-    }
-    contentView = view
-  }
-
-  /// Sweeps the colour in from the left, then writes the label.
-  func write(after delay: TimeInterval) {
-    let sweep = CABasicAnimation(keyPath: "bounds.size.width")
-    sweep.fromValue = 0
-    sweep.duration = 0.22
-    sweep.beginTime = CACurrentMediaTime() + delay
-    sweep.fillMode = .backwards
-    sweep.timingFunction = CAMediaTimingFunction(name: .easeOut)
-    fill.add(sweep, forKey: "sweep")
-    label?.write(after: delay + 0.12)
-  }
 }

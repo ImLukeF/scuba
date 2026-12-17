@@ -116,7 +116,6 @@ struct ReplyReader {
     case "done": ending = .done
     case "answer": ending = .answer(rest + "\n")
     case "note": notes.append(Self.placed(rest))
-    case "mark": hints.append(Self.marked(rest))
     case "hint": hints.append(Self.placed(rest))
     case "unnote": removeNotes.append(rest)
     case _ where Self.verbs.contains(verb):
@@ -146,13 +145,6 @@ struct ReplyReader {
     let parts = text.split(separator: " ", maxSplits: 2)
     guard parts.count == 3, let x = Double(parts[0]), let y = Double(parts[1]) else { return [:] }
     return ["x": x, "y": y, "text": unescaped(unquoted(String(parts[2]))[...])]
-  }
-
-  /// "100 200 300 80 blue Monday": a part of the screen, its colour, and what it says.
-  private static func marked(_ text: String) -> [String: Any] {
-    let parts = text.split(separator: " ", maxSplits: 5).map(String.init)
-    guard parts.count >= 4, let spot = numbers(parts.prefix(4).joined(separator: " ")) else { return [:] }
-    return area(spot[...]).merging(["colour": parts.count > 4 ? parts[4].lowercased() : "", "text": parts.count > 5 ? unquoted(parts[5]) : ""]) { $1 }
   }
 
   /// "100 200 600 400 ~/Desktop/chart.png": which part of the screen, and where its picture goes. Either can be left out.
