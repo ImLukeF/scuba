@@ -1,6 +1,6 @@
 // Scuba's eyes and hands on the Mac: reads the screen (a picture plus the front window's controls, each with a ref
 // like e12), clicks, types and presses keys, and watches for the hotkey (Control+Space) and for you taking over
-// (Escape twice, or moving the mouse while it acts). Started life as Parley's Jarvis helper.
+// (Escape twice, typing, or moving the mouse while it acts). Started life as Parley's Jarvis helper.
 import AppKit
 import ApplicationServices
 import AVFoundation
@@ -1862,6 +1862,13 @@ func handlePhysicalInput(type: CGEventType, keyCode: Int64, location: CGPoint) {
       stateLock.unlock()
       tripTakeover(reason: "escape")
     }
+    return
+  }
+
+  // Typing anywhere but Scuba's own box while it works means you've taken over: its keys would land in what you're
+  // writing.
+  if type == .keyDown {
+    if NSWorkspace.shared.frontmostApplication?.processIdentifier != getpid() { tripTakeover(reason: "keyboard") }
     return
   }
 

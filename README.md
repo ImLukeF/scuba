@@ -19,7 +19,7 @@ It doesn't talk back. It shows what it's doing beside a small indicator at the t
 - **The camera.** "Look at this recipe." Hold it up and Scuba reads it. The photo goes to your chosen brain and isn't kept. Hold up a bank card and its number is blurred.
 - **Long jobs.** It can work through 3D, design and editing apps a stage at a time, for up to 20 minutes.
 - **Terminals are locked.** Scuba can't open or type in one unless you ask for it by name.
-- **Stop any time.** Press Escape twice, or just move the mouse while it's acting.
+- **Stop any time.** Press Escape twice, start typing, or just move the mouse while it's acting.
 - **Your choice of brain.** Claude Code, Codex or Antigravity on your own plan, or the Gemini API with your own key.
 
 ## Install
