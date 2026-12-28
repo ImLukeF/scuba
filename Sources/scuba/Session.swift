@@ -8,10 +8,13 @@ protocol TaskSession: AnyObject {
                present: @MainActor @Sendable ([ScreenCard]) -> Void,
                status: @escaping (String) -> Void) async -> Outcome
   func close()
+  /// Another session closed while this one stayed open.
+  func resume()
 }
 
 extension TaskSession {
   func prepare(_ request: String, region: Region?) {}
+  func resume() {}
 }
 
 final class MacSession: TaskSession, @unchecked Sendable {
@@ -45,7 +48,9 @@ final class MacSession: TaskSession, @unchecked Sendable {
 
   /// The apps on this Mac, unless the engine already has this same list.
   func apps() -> String {
-    let apps = installedApps()
+    let rules = currentRules()
+    if let allowed = rules?.allowed, !allowed.isEmpty { return primed ? "" : "You may only use these apps: \(allowed.joined(separator: ", "))\n\n" }
+    let apps = installedApps().filter { rules?.verdict([$0]) != .blocked }
     guard !primed || apps != told else { return "" }
     told = apps
     return "Apps on this Mac: \(apps.joined(separator: ", "))\n\n"
@@ -111,6 +116,9 @@ final class MacSession: TaskSession, @unchecked Sendable {
     }
     return outcome
   }
+
+  /// Closing the other one stopped Scuba watching for your clicks and keys.
+  func resume() { _ = startTakeover() }
 
   func close() {
     lock.withLock { draft?.cancel(); draft = nil; wanted = nil }

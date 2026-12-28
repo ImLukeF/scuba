@@ -80,6 +80,21 @@ struct SessionTests {
     #expect(made == [.claude, .codex])
   }
 
+  @Test func anotherAppsJobKeepsItsRulesAndItsOwnConversation() async throws {
+    var made: [SessionStub] = []
+    let model = Model(listener: SpeechStub()) { _ in made.append(SessionStub()); return made.last! }
+    _ = await model.start("Mine", name: .claude, app: nil, selection: nil)?.value
+    try await settle(model)
+    let rules = try Rules(["blockedApps": [String](), "blockedPatterns": [String](), "allowedApps": ["Notes"]])
+    let job = model.start("Theirs", name: .claude, app: nil, selection: nil, rules: rules, report: { @Sendable _ in })
+    #expect(currentRules()?.allowed == ["Notes"])
+    _ = await job?.value
+    #expect(currentRules() == nil)
+    _ = await model.start("Mine again", name: .claude, app: nil, selection: nil)?.value
+    #expect(made.map(\.seen) == [["Mine", "Mine again"], ["Theirs"]])
+    #expect(made.map(\.stopped) == [false, true])
+  }
+
   @Test func noExecutionForDraftOrCancelledSpeech() async throws {
     let speech = SpeechStub()
     let session = SessionStub()

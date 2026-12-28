@@ -9,25 +9,50 @@ func appURL(_ name: String) -> URL? {
   return installedAppURLs().first { $0.lastPathComponent.lowercased() == file.lowercased() } ?? runningApp(name)?.bundleURL
 }
 
+/// What `open` takes a target to be.
+enum Opening {
+  case app(String), file(String), address(String)
+
+  init(_ target: String) {
+    let target = target.trimmingCharacters(in: .whitespacesAndNewlines)
+    let path = target.hasPrefix("~") ? (target as NSString).expandingTildeInPath : target
+    if path.hasPrefix("/") { self = .file(path); return }
+    // Addresses start with a scheme: https://…, mailto:…, or a Settings page's x-apple.systempreferences:…
+    if !target.contains(" "), URL(string: target)?.scheme != nil { self = .address(target); return }
+    // "youtube.com/results" is an address too, unless it's an app's bundle id.
+    if !target.contains(" "), !target.hasSuffix(".app"), target.contains("."),
+      NSWorkspace.shared.urlForApplication(withBundleIdentifier: target) == nil {
+      self = .address("https://" + target)
+      return
+    }
+    self = .app(target)
+  }
+}
+
+/// The app an `open` action would open, or would open its file or address in.
+func appToOpen(_ action: [String: Any]) -> URL? {
+  if let app = action["app"] as? String, !app.isEmpty { return appURL(app) }
+  switch Opening(action["target"] as? String ?? "") {
+  case .app(let name): return appURL(name)
+  case .file(let path):
+    let file = URL(fileURLWithPath: path)
+    return path.hasSuffix(".app") ? file : NSWorkspace.shared.urlForApplication(toOpen: file)
+  case .address(let address): return URL(string: address).flatMap { NSWorkspace.shared.urlForApplication(toOpen: $0) }
+  }
+}
+
 /// Opens `target` (optionally in `app`) and returns what macOS said, or throws its error.
 func openThing(_ target: String, with app: String? = nil) throws -> String {
   let target = target.trimmingCharacters(in: .whitespacesAndNewlines)
   guard !target.isEmpty else { throw fail("Say what to open.") }
-  var expanded = target.hasPrefix("~") ? (target as NSString).expandingTildeInPath : target
-  let isPath = expanded.hasPrefix("/")
-  // Addresses start with a scheme: https://…, mailto:…, or a Settings page's x-apple.systempreferences:…
-  var isAddress = !target.contains(" ") && URL(string: target)?.scheme != nil
-  // "youtube.com/results" is an address too, unless it's an app's bundle id.
-  if !isPath, !isAddress, !target.contains(" "), !target.hasSuffix(".app"), target.contains("."),
-    NSWorkspace.shared.urlForApplication(withBundleIdentifier: target) == nil {
-    expanded = "https://" + target
-    isAddress = true
-  }
   var arguments: [String] = []
   if let app, !app.isEmpty { arguments += app.contains(".") && !app.contains(" ") ? ["-b", app] : ["-a", app] }
-  if isPath || isAddress { arguments.append(expanded) }
-  else if arguments.isEmpty { arguments += target.contains(".") && !target.contains(" ") && !target.hasSuffix(".app") ? ["-b", target] : ["-a", target] }
-  else { throw fail("Give a path or web address to open in \(app ?? "").") }
+  switch Opening(target) {
+  case .file(let place), .address(let place): arguments.append(place)
+  case .app(let name):
+    guard arguments.isEmpty else { throw fail("Give a path or web address to open in \(app ?? "").") }
+    arguments += name.contains(".") && !name.contains(" ") && !name.hasSuffix(".app") ? ["-b", name] : ["-a", name]
+  }
   let process = Process()
   process.executableURL = URL(fileURLWithPath: "/usr/bin/open")
   process.arguments = arguments

@@ -32,6 +32,7 @@ func encoded(_ image: CGImage, as type: UTType, quality: Double = 1) throws -> D
 /// What to capture for a part of the screen, and how big the result is.
 func captureSetup(_ region: Region, maxSide: Int, exclude: Set<CGWindowID>) throws -> (SCContentFilter, SCStreamConfiguration) {
   guard let target = display(containing: CGPoint(x: region.midX, y: region.midY), in: displays()) else { throw fail("That part of the screen isn't on a display.") }
+  let exclude = exclude.union(hiddenWindows())
   var content = try shareableContent(fresh: false)
   if !exclude.isSubset(of: Set(content.windows.map(\.windowID))) { content = try shareableContent(fresh: true) }
   guard let scDisplay = content.displays.first(where: { $0.displayID == target.id }) else { throw fail("That display isn't available.") }

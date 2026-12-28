@@ -118,7 +118,10 @@ func appJSON(_ app: NSRunningApplication) -> [String: Any] {
   ["name": app.localizedName ?? "", "bundleId": app.bundleIdentifier ?? "", "pid": Int(app.processIdentifier)]
 }
 
-func frontmost() -> NSRunningApplication? { NSWorkspace.shared.frontmostApplication }
+func frontApp() -> NSRunningApplication? { NSWorkspace.shared.frontmostApplication }
+
+/// The app in front, unless the job's rules keep Scuba out of it.
+func frontmost() -> NSRunningApplication? { frontApp().flatMap { offLimits($0) ? nil : $0 } }
 
 /// Check immediately and stop waiting as soon as the next operation is safe.
 @discardableResult
@@ -541,6 +544,7 @@ func windowList(exclude: Set<CGWindowID>, displayList: [Display]) -> [[String: A
       bounds.width > 40, bounds.height > 40
     else { continue }
     if let alpha = window[kCGWindowAlpha as String] as? Double, alpha <= 0.01 { continue }
+    if offLimits(pid_t(pid), name: window[kCGWindowOwnerName as String] as? String) { continue }
     let app = NSRunningApplication(processIdentifier: pid_t(pid))
     var item: [String: Any] = [
       "id": number, "app": window[kCGWindowOwnerName as String] as? String ?? app?.localizedName ?? "",
@@ -636,6 +640,7 @@ struct Capture {
 func capture(_ target: Display, maxSide: Int, quality: Double, exclude: Set<CGWindowID>) throws -> Capture {
   guard #available(macOS 14.0, *) else { throw fail("Reading the screen needs macOS 14 or later.") }
   let hud = currentHudState()
+  let exclude = exclude.union(hiddenWindows())
   var allExclude = exclude
   if hud.id != 0 { allExclude.insert(hud.id) }
   var mustFind = exclude
@@ -646,9 +651,12 @@ func capture(_ target: Display, maxSide: Int, quality: Double, exclude: Set<CGWi
   }
   guard let scDisplay = content.displays.first(where: { $0.displayID == target.id }) else { throw fail("That display isn't available.") }
   let filter = SCContentFilter(display: scDisplay, excludingWindows: content.windows.filter { allExclude.contains($0.windowID) })
+  // macOS takes no picture at all once every window is left out.
+  let empty = !content.windows.contains { !allExclude.contains($0.windowID) && $0.frame.intersects(target.bounds) }
   let scale = min(1, CGFloat(maxSide) / max(target.bounds.width, target.bounds.height))
   let width = Int((target.bounds.width * scale).rounded())
   let height = Int((target.bounds.height * scale).rounded())
+  if empty { return try blankCapture(width: width, height: height) }
   let configuration = SCStreamConfiguration()
   configuration.width = width
   configuration.height = height
@@ -665,11 +673,14 @@ func capture(_ target: Display, maxSide: Int, quality: Double, exclude: Set<CGWi
   }
   if done.wait(timeout: .now() + 3) == .timedOut { throw fail("The screen capture timed out.") }
   guard let image else { throw fail(problem?.localizedDescription ?? "The screen couldn't be captured.") }
-  let data = NSMutableData()
-  guard let destination = CGImageDestinationCreateWithData(data, UTType.jpeg.identifier as CFString, 1, nil) else { throw fail("Couldn't encode the picture.") }
-  CGImageDestinationAddImage(destination, image, [kCGImageDestinationLossyCompressionQuality: quality] as CFDictionary)
-  guard CGImageDestinationFinalize(destination) else { throw fail("Couldn't encode the picture.") }
-  return Capture(jpeg: data as Data, width: image.width, height: image.height)
+  return Capture(jpeg: try encoded(image, as: .jpeg, quality: quality), width: image.width, height: image.height)
+}
+
+private func blankCapture(width: Int, height: Int) throws -> Capture {
+  let context = CGContext(data: nil, width: width, height: height, bitsPerComponent: 8, bytesPerRow: 0,
+                          space: CGColorSpaceCreateDeviceGray(), bitmapInfo: CGImageAlphaInfo.none.rawValue)
+  guard let image = context?.makeImage() else { throw fail("Couldn't encode the picture.") }
+  return Capture(jpeg: try encoded(image, as: .jpeg), width: width, height: height)
 }
 
 /// Where the last picture was taken, so a click given in the picture's pixels lands on the right screen point.
@@ -1870,7 +1881,7 @@ func handlePhysicalInput(type: CGEventType, keyCode: Int64, location: CGPoint) {
   // Typing anywhere but Scuba's own box while it works means you've taken over: its keys would land in what you're
   // writing.
   if type == .keyDown {
-    if NSWorkspace.shared.frontmostApplication?.processIdentifier != getpid() { tripTakeover(reason: "keyboard") }
+    if frontApp()?.processIdentifier != getpid() { tripTakeover(reason: "keyboard") }
     return
   }
 

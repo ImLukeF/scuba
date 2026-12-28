@@ -17,22 +17,12 @@ func isShell(_ app: URL) -> Bool {
   return found
 }
 
-private func app(owning element: AXUIElement) -> URL? {
-  var pid: pid_t = 0
-  AXUIElementGetPid(element, &pid)
-  return NSRunningApplication(processIdentifier: pid)?.bundleURL
-}
+private func app(owning element: AXUIElement) -> URL? { NSRunningApplication(processIdentifier: owner(of: element))?.bundleURL }
 
 /// The app an action would work in, when it can do something there.
 private func target(of action: [String: Any]) -> URL? {
   switch action["type"] as? String {
-  case "open":
-    let name = action["target"] as? String ?? ""
-    if let with = action["app"] as? String { return appURL(with) }
-    if let app = appURL(name) { return app }
-    let path = (name as NSString).expandingTildeInPath
-    if path.hasPrefix("/") { return path.hasSuffix(".app") ? URL(fileURLWithPath: path) : NSWorkspace.shared.urlForApplication(toOpen: URL(fileURLWithPath: path)) }
-    return URL(string: name).flatMap { $0.scheme == nil ? nil : NSWorkspace.shared.urlForApplication(toOpen: $0) }
+  case "open": return appToOpen(action)
   case "click", "drag":
     let spot = (action["points"] as? [[String: Any]])?.last ?? action
     guard let point = try? place(spot) else { return nil }

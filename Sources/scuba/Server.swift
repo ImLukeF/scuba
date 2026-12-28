@@ -5,6 +5,16 @@ import Foundation
 
 let socketPath = Config.folder.appendingPathComponent("scuba.sock").path
 
+/// The job a request started, once it has.
+private final class Started: @unchecked Sendable {
+  private let lock = NSLock()
+  private var current: Task<Outcome, Never>?
+  var job: Task<Outcome, Never>? {
+    get { lock.withLock { current } }
+    set { lock.withLock { current = newValue } }
+  }
+}
+
 final class Server {
   private var listener: Int32 = -1
 
@@ -28,6 +38,9 @@ final class Server {
       while true {
         let client = accept(fd, nil, nil)
         if client < 0 { return }
+        // Writing to someone who's gone is an error to ignore, not the end of Scuba.
+        var on: Int32 = 1
+        setsockopt(client, SOL_SOCKET, SO_NOSIGPIPE, &on, socklen_t(MemoryLayout<Int32>.size))
         Thread.detachNewThread { Server.serve(client, model: model) }
       }
     }
@@ -52,7 +65,7 @@ final class Server {
       return reply(["ok": false, "error": "Bad request."])
     }
     do {
-      try handle(request, model, reply)
+      try handle(request, model, client: client, reply)
     } catch {
       reply(["ok": false, "error": (error as? Failure)?.message ?? error.localizedDescription])
     }
@@ -63,7 +76,13 @@ final class Server {
     return CGRect(x: numbers[0], y: numbers[1], width: numbers[2], height: numbers[3])
   }
 
-  private static func handle(_ request: [String: Any], _ model: Model, _ reply: @escaping ([String: Any]) -> Void) throws {
+  private static func hungUp(_ client: Int32) -> Bool {
+    var byte: UInt8 = 0
+    return recv(client, &byte, 1, MSG_PEEK | MSG_DONTWAIT) == 0
+  }
+
+  private static func handle(_ request: [String: Any], _ model: Model, client: Int32,
+                             _ reply: @escaping ([String: Any]) -> Void) throws {
     switch request["cmd"] as? String {
     case "ping":
       reply(["ok": true])
@@ -91,22 +110,28 @@ final class Server {
       var result = try guiAction(["actions": actions, "hud": true])
       result["ok"] = result["failedAt"] == nil
       reply(result)
-    case "do":
+    // "job" is "do" for another app, with rules. It has its own name so a Scuba from before rules refuses it.
+    case "do", "job":
+      let rules = request["cmd"] as? String == "job" ? try Rules(request["rules"]) : nil
       guard let task = request["task"] as? String, !task.isEmpty else { throw fail("Say what to do.") }
       let name = (request["engine"] as? String).flatMap(EngineName.init(rawValue:)) ?? Config.load().engineName
       let done = DispatchSemaphore(value: 0)
+      let started = Started()
       Task.detached {
         defer { done.signal() }
         guard let job = await model.start(task, name: name, app: request["app"] as? String,
-          selection: region(request["region"]), report: { reply(["status": $0]) }) else {
+          selection: region(request["region"]), rules: rules, report: { reply(["status": $0]) }) else {
           reply(["ok": false, "error": "Scuba is already in use."])
           return
         }
+        started.job = job
         let outcome = await job.value
-        reply(["ok": outcome.ok, "result": outcome.result, "steps": outcome.steps, "seconds": outcome.seconds,
+        reply(["ok": outcome.ok, "result": outcome.result, "stopped": outcome.stopped, "steps": outcome.steps, "seconds": outcome.seconds,
                "timings": outcome.timings])
       }
-      done.wait()
+      while done.wait(timeout: .now() + .milliseconds(200)) == .timedOut {
+        if hungUp(client), let job = started.job { Task { @MainActor in model.stop(job) } }
+      }
     default:
       throw fail("Unknown command.")
     }

@@ -10,6 +10,7 @@ func openMenus() -> [AXUIElement] {
     // A menu that's fading away has already closed.
     guard window[kCGWindowLayer as String] as? Int == Int(CGWindowLevelForKey(.popUpMenuWindow)),
       (window[kCGWindowAlpha as String] as? Double ?? 0) > 0.99,
+      let pid = window[kCGWindowOwnerPID as String] as? Int, !offLimits(pid_t(pid)),
       let bounds = (window[kCGWindowBounds as String] as? NSDictionary).flatMap({ CGRect(dictionaryRepresentation: $0) }) else { return nil }
     var element: AXUIElement?
     AXUIElementCopyElementAtPosition(AXUIElementCreateSystemWide(), Float(bounds.midX), Float(bounds.midY), &element)

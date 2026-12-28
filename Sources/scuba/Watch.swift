@@ -63,12 +63,13 @@ final class ScreenWatcher: NSObject, SCStreamOutput, @unchecked Sendable {
     guard let target = display(containing: CGPoint(x: wanted.midX, y: wanted.midY), in: displays()) else {
       throw fail("That part of the screen isn't on a display.")
     }
-    // Scuba's own windows (its pill, notes and highlights) come and go while watching, so all of Scuba is left out.
-    var content = try shareableContent(fresh: false)
+    // Scuba's own windows (its pill, notes and highlights) come and go while watching, so all of Scuba is left out, as
+    // is every app the job may not see.
+    var content = try shareableContent(fresh: currentRules() != nil)
     if !content.applications.contains(where: { $0.processID == getpid() }) { content = try shareableContent(fresh: true) }
     guard let scDisplay = content.displays.first(where: { $0.displayID == target.id }) else { throw fail("That display isn't available.") }
-    let me = content.applications.filter { $0.processID == getpid() }
-    let filter = SCContentFilter(display: scDisplay, excludingApplications: me, exceptingWindows: [])
+    let hidden = content.applications.filter { $0.processID == getpid() || offLimits($0.processID, name: $0.applicationName) }
+    let filter = SCContentFilter(display: scDisplay, excludingApplications: hidden, exceptingWindows: [])
     let clipped = wanted.intersection(target.bounds)
     guard clipped.width >= 1, clipped.height >= 1 else { throw fail("That part of the screen is off the display.") }
     let scale = min(CGFloat(filter.pointPixelScale), CGFloat(maxSide) / max(clipped.width, clipped.height))

@@ -137,14 +137,18 @@ final class Model: ObservableObject {
     _ = start(task, name: engineName, app: nil, selection: region)
   }
 
-  func start(_ task: String, name: EngineName, app: String?, selection: Region?,
+  /// With `rules`, it's another app's job: it keeps to them, and has a conversation of its own, so neither side sees
+  /// what the other asked for.
+  func start(_ task: String, name: EngineName, app: String?, selection: Region?, rules: Rules? = nil,
              report: ((String) -> Void)? = nil) -> Task<Outcome, Never>? {
     guard work == nil, phase != .picking else { return nil }
     if report != nil { guard phase == .idle || phase == .done else { return nil } }
-    if session != nil, sessionEngine != name { endSession() }
-    if session == nil { begin(name) }
+    if rules == nil {
+      if session != nil, sessionEngine != name { endSession() }
+      if session == nil { begin(name) }
+    }
     freshTimer?.invalidate()
-    guard let active = session else { return nil }
+    guard let active = rules == nil ? session : makeSession(name) else { return nil }
     timer?.invalidate()
     draftTimer?.invalidate()
     if !listening { region = nil; typedText = "" }
@@ -154,6 +158,7 @@ final class Model: ObservableObject {
     turn += 1
     let id = turn
     show?()
+    setRules(rules)
     let job = Task { [weak self] in
       let outcome = await active.execute(task, app: app, region: selection, present: { [weak self] cards in
         guard let self, self.turn == id, !Task.isCancelled else { return }
@@ -165,6 +170,11 @@ final class Model: ObservableObject {
                 self.work?.isCancelled != true, !message.isEmpty else { return }
           self.status = message
         }
+      }
+      if rules != nil {
+        setRules(nil)
+        active.close()
+        self?.session?.resume()
       }
       self?.finish(outcome, showResult: report == nil)
       return outcome
@@ -269,6 +279,9 @@ final class Model: ObservableObject {
       close()
     }
   }
+
+  /// Whoever asked for this job has gone, so it stops.
+  func stop(_ job: Task<Outcome, Never>) { if work == job { escape() } }
 
   var hasCards: Bool { !placedCards.isEmpty }
 

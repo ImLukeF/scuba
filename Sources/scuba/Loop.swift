@@ -13,6 +13,8 @@ struct Outcome {
   let steps: Int
   let seconds: Double
   var isAnswer = true
+  /// You stopped it, or whoever asked for it did.
+  var stopped = false
   /// How long each step spent looking, waiting for the engine and acting.
   var timings: [String] = []
 }
@@ -157,6 +159,7 @@ final class ActionRunner {
           lock.withLock { shows = showing.contains(type) }
           if type != "wait" { Pulse.current?.act() }
           do {
+            try guardRules(action)
             try guardTerminals(action, asked: asked)
             let results = try guiAction(["actions": [action], "hud": true])["results"] as? [[String: Any]]
             if telling.contains(type), let done = results?.first?["done"] as? String { lock.withLock { said.append(done) } }
@@ -194,6 +197,8 @@ func describeScreen(_ screen: [String: Any], region: Region?) -> String {
   var lines: [String] = []
   if let app = screen["app"] as? [String: Any], let name = app["name"] as? String {
     lines.append("Front app: \(name)" + ((app["window"] as? String).map { " — window \"\($0)\"" } ?? ""))
+  } else if frontApp().map({ offLimits($0) }) == true {
+    lines.append("The front app is off limits for this job, so it's left out. Open the app you need.")
   }
   if let width = screen["width"] as? Int, let height = screen["height"] as? Int {
     if let region {
@@ -352,7 +357,7 @@ private func runSteps(
     }
   }
   for step in 1...maxSteps where step <= last {
-    if stopped() { return Outcome(ok: false, result: "Stopped.", steps: step - 1, seconds: seconds()) }
+    if stopped() { return Outcome(ok: false, result: "Stopped.", steps: step - 1, seconds: seconds(), stopped: true) }
     if Date().timeIntervalSince(started) > totalTimeout { break }
     let draft = step == 1 ? head : nil
     var screen: [String: Any] = [:]
@@ -409,7 +414,7 @@ private func runSteps(
       session.primed = brain.stateful
     } catch {
       await runner.settle()
-      if stopped() { return Outcome(ok: false, result: "Stopped.", steps: step - 1, seconds: seconds()) }
+      if stopped() { return Outcome(ok: false, result: "Stopped.", steps: step - 1, seconds: seconds(), stopped: true) }
       session.primed = false
       let why = error.localizedDescription
       trace.append("\(step). (the engine: \(why))")
@@ -425,7 +430,7 @@ private func runSteps(
     }
     await runner.settle()
     if !reader.actions.isEmpty { clock.note("step \(step): actions done \(since(askStarted))ms after asking") }
-    if stopped() { return Outcome(ok: false, result: "Stopped: you took over.", steps: step, seconds: seconds()) }
+    if stopped() { return Outcome(ok: false, result: "Stopped: you took over.", steps: step, seconds: seconds(), stopped: true) }
 
     let failed = runner.failure.map { (reader.actions[$0.index]["command"] as? Int ?? 0, $0.message) }
     let ran = reader.commands.prefix(failed?.0 ?? reader.commands.count)
