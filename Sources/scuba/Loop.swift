@@ -19,6 +19,23 @@ struct Outcome {
   var timings: [String] = []
 }
 
+/// Where a running job has got to.
+enum Stage: Sendable {
+  case doing(String)
+  /// Its last command has run, so it's done as far as you can see. Scuba is making sure it worked.
+  case done
+  /// It hadn't worked, so Scuba is putting it right.
+  case fixing
+
+  var text: String {
+    switch self {
+    case .doing(let what): return what
+    case .done: return "Checking"
+    case .fixing: return "Fixing"
+    }
+  }
+}
+
 /// Collects a line of timings per step.
 final class StepClock: @unchecked Sendable {
   private let lock = NSLock()
@@ -314,7 +331,7 @@ private func checkSteps(after step: Int) -> Int { min(max(step, 4), 12) }
 func runTask(
   _ task: String, session: MacSession, head: Draft? = nil, app: String? = nil, region: Region? = nil,
   exclude: @escaping () -> [Int] = { [] },
-  present: @MainActor @Sendable ([ScreenCard]) -> Void, status: @escaping (String) -> Void
+  present: @MainActor @Sendable ([ScreenCard]) -> Void, status: @escaping (Stage) -> Void
 ) async -> Outcome {
   let clock = StepClock()
   var outcome = await runSteps(task, session: session, head: head, app: app, region: region, exclude: exclude,
@@ -326,13 +343,15 @@ func runTask(
 private func runSteps(
   _ task: String, session: MacSession, head: Draft?, app: String?, region: Region?,
   exclude: @escaping () -> [Int],
-  present: @MainActor @Sendable ([ScreenCard]) -> Void, status: @escaping (String) -> Void, clock: StepClock
+  present: @MainActor @Sendable ([ScreenCard]) -> Void, status: @escaping (Stage) -> Void, clock: StepClock
 ) async -> Outcome {
   let started = Date()
   let since = { (from: Date) in Int(Date().timeIntervalSince(from) * 1000) }
   _ = ExtraPictures.shared.take()
   let seconds = { (Date().timeIntervalSince(started) * 10).rounded() / 10 }
-  let stopped = { Task.isCancelled || isTakeoverTripped() }
+  /// You've been told it's done while Scuba makes sure. Carrying on with your Mac then isn't stopping the job.
+  var toldDone = false
+  let stopped = { Task.isCancelled || (isTakeoverTripped() && !toldDone) }
   let brain = session.brain
   var trace: [String] = []
   var failures = 0
@@ -343,6 +362,7 @@ private func runSteps(
   /// The part of the screen to show enlarged in the next look.
   var closer: CGRect?
   var pulse: Pulse?
+  var fixing = false
   // Before telling the engine its last command changed nothing, give slower apps (Finder making an alias) a second.
   let settled = { await Task.detached { Pulse.current?.settle(atMost: 1, reaction: 1) ?? true }.value }
   defer {
@@ -351,7 +371,7 @@ private func runSteps(
   }
   if NoteBoard.shared.clearHints() { await present(NoteBoard.shared.cards) }
   if let app {
-    status("Opening \(app)")
+    status(.doing("Opening \(app)"))
     do { _ = try openThing(app) } catch {
       return Outcome(ok: false, result: (error as? Failure)?.message ?? error.localizedDescription, steps: 0, seconds: seconds())
     }
@@ -402,7 +422,12 @@ private func runSteps(
         }
         guard actions.count > runner.offered, let last = actions.last else { return }
         if firstAction == nil { firstAction = since(askStarted) }
-        status(said(last))
+        if toldDone {
+          if isTakeoverTripped() { return }
+          toldDone = false
+          fixing = true
+        }
+        status(fixing ? .fixing : .doing(said(last)))
         runner.offer(actions)
       }
       if let draft { screen = draft.screen }
@@ -421,6 +446,10 @@ private func runSteps(
       failures += 1
       if failures >= 3 { return Outcome(ok: false, result: why, steps: step, seconds: seconds()) }
       continue
+    }
+    if toldDone, isTakeoverTripped(), !reader.actions.isEmpty || reader.ending == nil || reader.ending == .look {
+      // You're using your Mac again, so it's left alone.
+      return Outcome(ok: false, result: "That may not have worked.", steps: step, seconds: seconds())
     }
     runner.offer(reader.actions)
     if !reader.notes.isEmpty || !reader.removeNotes.isEmpty || !reader.hints.isEmpty {
@@ -455,7 +484,8 @@ private func runSteps(
         if reader.actions.isEmpty { return outcome }
         last = min(last, step + checkSteps(after: step))
         check = ". \(checkWork)"
-        status("Checking")
+        toldDone = claim == .done
+        status(toldDone ? .done : .doing("Checking"))
       }
     }
     closer = reader.closer.flatMap { try? area($0) }

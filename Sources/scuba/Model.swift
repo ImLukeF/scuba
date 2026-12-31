@@ -35,6 +35,8 @@ final class Model: ObservableObject {
   private var freshTimer: Timer?
   private var engineName = Config.load().engineName
   private var work: Task<Outcome, Never>?
+  /// The running job looks done to you, and Scuba is making sure. You can ask for the next thing meanwhile.
+  private var checking = false
   private var timer: Timer?
   private var draftTimer: Timer?
   private var turn = 0
@@ -79,6 +81,7 @@ final class Model: ObservableObject {
 
   func open(listening voice: Bool, region selection: Region? = nil) {
     guard phase != .working, phase != .picking else { return }
+    if checking { standDown() }
     timer?.invalidate()
     if phase != .listening && phase != .typing { region = selection }
     stopVoice()
@@ -116,7 +119,7 @@ final class Model: ObservableObject {
   func changeEngine() {
     let selected = Config.load().engineName
     guard selected != engineName else { return }
-    if phase == .working { escape() } else { endSession() }
+    if busy { escape() } else { endSession() }
     engineName = selected
     if phase == .listening || phase == .typing { begin(selected) }
   }
@@ -124,7 +127,7 @@ final class Model: ObservableObject {
   func submit(_ text: String) {
     let task = text.trimmingCharacters(in: .whitespacesAndNewlines)
     guard !task.isEmpty, phase == .typing else { return }
-    _ = start(task, name: engineName, app: nil, selection: region)
+    ask(task)
   }
 
   private func heard(_ raw: String) {
@@ -133,8 +136,19 @@ final class Model: ObservableObject {
     hasSpeech = false
     guard !task.isEmpty else { return }
     if !continuous { stopVoice() }
-    if phase == .working { pending.append(task); return }
-    _ = start(task, name: engineName, app: nil, selection: region)
+    ask(task)
+  }
+
+  /// Starts a request, or queues it behind the one that's running or being checked.
+  private func ask(_ task: String) {
+    guard busy else { _ = start(task, name: engineName, app: nil, selection: region); return }
+    pending.append(task)
+    guard phase != .working else { return }
+    timer?.invalidate()
+    typedText = ""
+    status = "Looking"
+    phase = .working
+    show?()
   }
 
   /// With `rules`, it's another app's job: it keeps to them, and has a conversation of its own, so neither side sees
@@ -163,12 +177,11 @@ final class Model: ObservableObject {
       let outcome = await active.execute(task, app: app, region: selection, present: { [weak self] cards in
         guard let self, self.turn == id, !Task.isCancelled else { return }
         self.placedCards = cards
-      }) { message in
-        report?(message)
+      }) { stage in
+        report?(stage.text)
         Task { @MainActor [weak self] in
-          guard let self, self.turn == id, self.phase == .working,
-                self.work?.isCancelled != true, !message.isEmpty else { return }
-          self.status = message
+          guard let self, self.turn == id, let work = self.work, !work.isCancelled else { return }
+          self.follow(stage)
         }
       }
       if rules != nil {
@@ -183,20 +196,44 @@ final class Model: ObservableObject {
     return job
   }
 
+  private func follow(_ stage: Stage) {
+    switch stage {
+    case .done where phase == .working && pending.isEmpty:
+      checking = true
+      status = "Done"
+      phase = listening ? .listening : .done
+      if !listening { region = nil }
+      scheduleClose(after: listening ? idleSeconds : 2)
+    case .fixing where checking:
+      guard !isTakeoverTripped() else { return }
+      checking = false
+      timer?.invalidate()
+      status = stage.text
+      phase = .working
+      show?()
+    default:
+      if phase == .working, !checking { status = stage.text }
+    }
+  }
+
   private func finish(_ outcome: Outcome, showResult: Bool) {
     let stopped = work?.isCancelled == true
+    let checked = checking
     work = nil
+    checking = false
     if stopped { stopVoice() }
     if stopped || !outcome.ok { pending.removeAll() }
     let readable = !outcome.ok || outcome.isAnswer
     answer = showResult && !stopped && readable && !outcome.result.isEmpty ? outcome.result : nil
     freshSoon()
+    if !pending.isEmpty {
+      let next = pending.removeFirst()
+      _ = start(next, name: engineName, app: nil, selection: region)
+      return
+    }
+    // You've been told it's done, and may be on to the next request.
+    if checked, phase == .typing || phase == .picking || (!listening && outcome.ok && answer == nil) { return }
     if listening {
-      if !pending.isEmpty {
-        let next = pending.removeFirst()
-        _ = start(next, name: engineName, app: nil, selection: region)
-        return
-      }
       phase = .listening
       status = "Listening"
       scheduleClose(after: idleSeconds)
@@ -226,7 +263,7 @@ final class Model: ObservableObject {
     timer?.invalidate()
     timer = Timer.scheduledTimer(withTimeInterval: seconds, repeats: false) { [weak self] fired in
       MainActor.assumeIsolated {
-        guard let self, self.timer === fired, self.work == nil else { return }
+        guard let self, self.timer === fired, !self.busy || self.checking else { return }
         self.close()
       }
     }
@@ -268,26 +305,34 @@ final class Model: ObservableObject {
   }
 
   func escape() {
-    if let work {
+    if let work, !checking {
       guard !work.isCancelled else { return }
       stopVoice()
       status = "Stopping"
       work.cancel()
       tripTakeover(reason: "escape")
     } else {
-      if NoteBoard.shared.clearHints() { placedCards = NoteBoard.shared.cards }
+      carryOn()
       close()
     }
   }
+
+  /// You used your Mac while a job was running. Once it's done, that's only carrying on.
+  func takenOver() { if checking { carryOn() } else { escape() } }
 
   /// Whoever asked for this job has gone, so it stops.
   func stop(_ job: Task<Outcome, Never>) { if work == job { escape() } }
 
   var hasCards: Bool { !placedCards.isEmpty }
 
-  /// You clicked or typed after a job, so what it pointed out has done its work.
+  var busy: Bool { work != nil }
+
+  /// You clicked, typed or asked for something after a job, so what it pointed out has done its work, and Scuba keeps
+  /// its hands off if it's still making sure the job worked.
   func carryOn() {
-    guard work == nil, NoteBoard.shared.clearHints() else { return }
+    guard !busy || checking else { return }
+    if checking { standDown() }
+    guard NoteBoard.shared.clearHints() else { return }
     placedCards = NoteBoard.shared.cards
   }
 
@@ -303,6 +348,7 @@ final class Model: ObservableObject {
 
   func pickRegion() {
     guard phase != .working, phase != .picking else { return }
+    if checking { standDown() }
     close()
     phase = .picking
     hide?()

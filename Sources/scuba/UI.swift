@@ -239,7 +239,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         guard let self else { return }
         if kind == "hotkey" { self.model.hotkey() }
         if kind == "carry_on" { self.model.carryOn() }
-        if kind == "takeover", isTakeoverTripped() { self.model.escape() }
+        if kind == "takeover", isTakeoverTripped() { self.model.takenOver() }
       }
     }
     for event in [NSWorkspace.willSleepNotification, NSWorkspace.screensDidSleepNotification,
@@ -255,7 +255,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
   }
 
   @objc private func suspendSession(_ notification: Notification) {
-    if model.listening || model.phase == .working { model.escape() }
+    if model.listening || model.busy { model.escape() }
   }
 
   func applicationWillTerminate(_ notification: Notification) {

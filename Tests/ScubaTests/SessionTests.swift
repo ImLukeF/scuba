@@ -43,12 +43,38 @@ private final class SessionStub: TaskSession, @unchecked Sendable {
 
   func execute(_ request: String, app: String?, region: Region?,
                present: @MainActor @Sendable ([ScreenCard]) -> Void,
-               status: @escaping (String) -> Void) async -> Outcome {
+               status: @escaping (Stage) -> Void) async -> Outcome {
     lock.withLock { requests.append(request); selections.append(region); inFlight += 1; high = max(high, inFlight) }
     defer { lock.withLock { inFlight -= 1 } }
-    status("Processing")
+    status(.doing("Processing"))
     try? await Task.sleep(for: .milliseconds(25))
     return Outcome(ok: succeeds, result: "Result " + request, steps: 1, seconds: 0.025, isAnswer: isAnswer)
+  }
+}
+
+/// A job that says it's done, then checks until told how that went.
+private final class CheckedStub: TaskSession, @unchecked Sendable {
+  private let lock = NSLock()
+  private var requests: [String] = []
+  private var verdict: Outcome?
+  private var report: ((Stage) -> Void)?
+  var seen: [String] { lock.withLock { requests } }
+  func close() {}
+  func say(_ stage: Stage) { lock.withLock { report }?(stage) }
+  func end(ok: Bool = true) {
+    lock.withLock { verdict = Outcome(ok: ok, result: ok ? "Done." : "That may not have worked.", steps: 2, seconds: 1, isAnswer: false) }
+  }
+
+  func execute(_ request: String, app: String?, region: Region?,
+               present: @MainActor @Sendable ([ScreenCard]) -> Void,
+               status: @escaping (Stage) -> Void) async -> Outcome {
+    _ = startTakeover()
+    lock.withLock { requests.append(request); verdict = nil; report = status }
+    status(.done)
+    while true {
+      if let verdict = lock.withLock({ verdict }) { return verdict }
+      try? await Task.sleep(for: .milliseconds(2))
+    }
   }
 }
 
@@ -274,5 +300,82 @@ struct SessionTests {
   @Test func draftsMatchTheSameWords() {
     #expect(sameWords("Open my downloads.", "open my Downloads"))
     #expect(!sameWords("open my", "open my downloads"))
+  }
+
+  private func until(_ what: String, _ ready: () -> Bool) async throws {
+    for _ in 0..<400 {
+      if ready() { return }
+      try await Task.sleep(for: .milliseconds(5))
+    }
+    Issue.record("Never happened: \(what)")
+  }
+
+  /// A typed request that says it's done and is still being checked.
+  private func checking() async throws -> (Model, CheckedStub) {
+    let session = CheckedStub()
+    let model = Model(listener: SpeechStub()) { _ in session }
+    model.continuous = false
+    model.open(listening: false)
+    model.submit("first")
+    try await until("done") { model.status == "Done" && model.phase == .done }
+    #expect(model.busy)
+    return (model, session)
+  }
+
+  @Test func saysDoneWhileItMakesSure() async throws {
+    let (model, session) = try await checking()
+    session.end()
+    try await until("checked") { !model.busy }
+    #expect(model.status == "Done" && model.answer == nil)
+    model.shutdown()
+  }
+
+  @Test func saysItIsFixingWhatDidNotWork() async throws {
+    let (model, session) = try await checking()
+    session.say(.fixing)
+    try await until("fixing") { model.phase == .working && model.status == "Fixing" }
+    session.say(.done)
+    try await until("done again") { model.phase == .done && model.status == "Done" }
+    session.end()
+    try await until("checked") { !model.busy }
+    model.shutdown()
+  }
+
+  @Test func keepsItsHandsOffOnceYouCarryOn() async throws {
+    let (model, session) = try await checking()
+    model.carryOn()
+    #expect(isTakeoverTripped())
+    session.say(.fixing)
+    try await Task.sleep(for: .milliseconds(30))
+    #expect(model.phase == .done && model.status == "Done")
+    session.end(ok: false)
+    try await until("checked") { !model.busy }
+    #expect(model.answer == "That may not have worked.")
+    model.shutdown()
+  }
+
+  @Test func takesTheNextRequestWhileItMakesSure() async throws {
+    let (model, session) = try await checking()
+    model.open(listening: false)
+    #expect(model.phase == .typing && isTakeoverTripped())
+    model.takenOver()
+    #expect(model.phase == .typing)
+    model.submit("second")
+    #expect(model.pending == ["second"] && session.seen == ["first"])
+    session.end()
+    try await until("second") { session.seen == ["first", "second"] }
+    session.end()
+    try await until("checked") { !model.busy }
+    model.shutdown()
+  }
+
+  @Test func aCheckThatEndsLeavesWhatYouAreTypingAlone() async throws {
+    let (model, session) = try await checking()
+    model.open(listening: false)
+    model.typedText = "half a requ"
+    session.end()
+    try await until("checked") { !model.busy }
+    #expect(model.phase == .typing && model.typedText == "half a requ")
+    model.shutdown()
   }
 }

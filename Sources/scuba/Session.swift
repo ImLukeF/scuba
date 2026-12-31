@@ -6,7 +6,7 @@ protocol TaskSession: AnyObject {
   func prepare(_ request: String, region: Region?)
   func execute(_ request: String, app: String?, region: Region?,
                present: @MainActor @Sendable ([ScreenCard]) -> Void,
-               status: @escaping (String) -> Void) async -> Outcome
+               status: @escaping (Stage) -> Void) async -> Outcome
   func close()
   /// Another session closed while this one stayed open.
   func resume()
@@ -102,7 +102,7 @@ final class MacSession: TaskSession, @unchecked Sendable {
 
   func execute(_ request: String, app: String?, region: Region?,
                present: @MainActor @Sendable ([ScreenCard]) -> Void,
-               status: @escaping (String) -> Void) async -> Outcome {
+               status: @escaping (Stage) -> Void) async -> Outcome {
     let head = await claim(request)
     asked.append(request)
     // A takeover stops the request it happened in, not the next one: the session outlives requests.

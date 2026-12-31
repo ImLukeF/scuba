@@ -1856,14 +1856,19 @@ func endActionWindow() {
 }
 
 func tripTakeover(reason: String) {
+  if !standDown() { emit(["event": "takeover", "reason": reason]) }
+}
+
+/// Keeps Scuba's hands off until the next request. True when it had only just been told.
+@discardableResult
+func standDown() -> Bool {
   let now = ProcessInfo.processInfo.systemUptime
-  stateLock.lock()
-  let recentlyTripped = (now - takeoverTrippedAt) < 0.35
-  takeoverTripped = true
-  takeoverTrippedAt = now
-  stateLock.unlock()
-  if !recentlyTripped {
-    emit(["event": "takeover", "reason": reason])
+  return stateLock.withLock {
+    defer {
+      takeoverTripped = true
+      takeoverTrippedAt = now
+    }
+    return now - takeoverTrippedAt < 0.35
   }
 }
 
