@@ -17,6 +17,7 @@ Looks are compared with the fewest a person working from the screen would need. 
 """
 import argparse
 import ctypes
+import datetime
 import html
 import json
 import os
@@ -1030,7 +1031,9 @@ def dentist_clean():
 
 def dentist_check(_):
     due = osa(f'tell application "Reminders" to get due date of (first reminder whose name is "{DENTIST}")')
-    return "Friday, 18 December 2026 at 10:00" in due or "Friday, 18 December 2026 at 10:00:00" in due, due[:60]
+    today = datetime.date.today()
+    friday = today + datetime.timedelta(days=(4 - today.weekday()) % 7)
+    return f"{friday:%A, %-d %B %Y} at 10:00" in due and "pm" not in due.lower(), due[:60]
 
 
 ARCHIVE = DESKTOP / f"{NAME} archive"
