@@ -56,10 +56,10 @@ final class MacSession: TaskSession, @unchecked Sendable {
     return "Apps on this Mac: \(apps.joined(separator: ", "))\n\n"
   }
 
-  /// Says once, at the start of the next prompt, that the engine's last reply was to a draft that never ran.
+  /// Says once, at the start of the next prompt, that the engine was last asked for a draft that never ran.
   func takeCutOff() -> String {
     defer { cutOff = false }
-    return cutOff ? "Your last reply was to a request cut off mid-sentence; none of it ran.\n\n" : ""
+    return cutOff ? "The request before this one was cut off mid-sentence, and none of it ran.\n\n" : ""
   }
 
   func prepare(_ request: String, region: Region?) {
@@ -68,8 +68,13 @@ final class MacSession: TaskSession, @unchecked Sendable {
     guard !busy else { return }
     if let draft, draft.answers(request) { return }
     if let draft, !brain.stateful { draft.cancel() }
-    else if let draft, !draft.finished { wanted = (request, region); return }
-    else if draft != nil { cutOff = primed }
+    else if let draft, !draft.finished {
+      // It can only answer one thing at a time, so the old draft goes first.
+      wanted = (request, region)
+      draft.drop()
+      return
+    }
+    else if let draft, draft.asked { cutOff = primed }
     wanted = nil
     draft = Draft(request, session: self, region: region) { [weak self] in self?.drafted() }
   }
@@ -83,7 +88,7 @@ final class MacSession: TaskSession, @unchecked Sendable {
   }
 
   /// The draft made from these words, if there is one. A draft of other words is let go: an engine that keeps the
-  /// conversation finishes it first, since it can only answer one thing at a time.
+  /// conversation is stopped first, or finishes it if it can't be, since it can only answer one thing at a time.
   private func claim(_ request: String) async -> Draft? {
     let current: Draft? = lock.withLock {
       defer { draft = nil; wanted = nil; busy = true }
@@ -92,8 +97,9 @@ final class MacSession: TaskSession, @unchecked Sendable {
     guard let current else { return nil }
     if current.answers(request) { return current }
     if brain.stateful {
+      current.drop()
       await current.settle()
-      cutOff = primed
+      if current.asked { cutOff = primed }
     } else {
       current.cancel()
     }
@@ -143,10 +149,16 @@ final class Draft: @unchecked Sendable {
   private var sink: ((String) -> Void)?
   private var seen: [String: Any] = [:]
   private var done = false
+  private var dropped = false
+  private var sent = false
+  private let brain: Engine
+  private let conversation: String
   private var task: Task<String, Error>!
 
   init(_ request: String, session: MacSession, region: Region?, then: @escaping () -> Void) {
     self.request = request
+    brain = session.brain
+    conversation = session.id
     task = Task.detached { [self] in
       defer {
         lock.withLock { done = true }
@@ -156,8 +168,12 @@ final class Draft: @unchecked Sendable {
         let screen = try readScreenNow(app: nil, region: region, exclude: overlayWindowIDs())
         let image = try screenshot(screen)
         lock.withLock { seen = screen }
+        let wanted = lock.withLock {
+          sent = !dropped
+          return sent
+        }
+        guard wanted else { throw Interrupted() }
         let prompt = stepPrompt(request, step: 1, screen: screen, region: region, session: session, trace: [])
-        let brain = session.brain
         let reply = try await askPatiently(brain, prompt: prompt, images: [image], session: session.id) { [self] piece in
           lock.withLock {
             text += piece
@@ -166,6 +182,8 @@ final class Draft: @unchecked Sendable {
         }
         session.primed = brain.stateful
         return reply
+      } catch is Interrupted {
+        throw Interrupted()
       } catch {
         session.primed = false
         throw error
@@ -174,6 +192,8 @@ final class Draft: @unchecked Sendable {
   }
 
   var finished: Bool { lock.withLock { done } }
+  /// The engine was asked, so the draft is part of its conversation.
+  var asked: Bool { lock.withLock { sent } }
   var screen: [String: Any] { lock.withLock { seen } }
 
   func answers(_ words: String) -> Bool { sameWords(words, request) }
@@ -185,6 +205,13 @@ final class Draft: @unchecked Sendable {
       if !text.isEmpty { onText(text) }
     }
     return try await task.value
+  }
+
+  /// Lets go of a draft nobody wants. One that hasn't asked yet never does. One that has is stopped, if the engine can
+  /// stop mid-reply and keep the conversation; otherwise its reply runs to the end.
+  func drop() {
+    lock.withLock { dropped = true }
+    _ = brain.interrupt(session: conversation)
   }
 
   func settle() async { _ = try? await task.value }

@@ -173,4 +173,27 @@ struct ReplyTests {
     #expect(polls == 1)
     #expect(!waitUntil(seconds: 0) { false })
   }
+
+  @Test func aReplyToldToStopEndsWithoutCountingAsAFailure() async {
+    let turn = Turn()
+    #expect(turn.interrupt())
+    #expect(!turn.interrupt())
+    turn.finish(error: "Claude stopped with an error.", stopped: turn.interrupted)
+    await #expect(throws: Interrupted.self) { try await turn.wait() }
+  }
+
+  @Test func aReplyThatHasEndedCannotBeStopped() async throws {
+    let turn = Turn()
+    turn.append("done")
+    turn.finish()
+    #expect(!turn.interrupt())
+    #expect(try await turn.wait() == "done")
+  }
+
+  @Test func aReplyThatNeverStopsWhenToldIsAFailure() async {
+    let turn = Turn()
+    #expect(turn.interrupt())
+    turn.finish(error: "The engine timed out.")
+    await #expect(throws: EngineError.self) { try await turn.wait() }
+  }
 }

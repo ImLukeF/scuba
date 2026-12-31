@@ -13,12 +13,19 @@ protocol Engine: AnyObject {
   func close(session: String)
   /// Starts the engine's app ahead of time, so the first step is quick.
   func warm(system: String)
+  /// Stops the reply being written and keeps the conversation: its ask then throws `Interrupted`. False when there's
+  /// no reply to stop or the engine can't, so the reply has to be waited out.
+  func interrupt(session: String) -> Bool
 }
 
 extension Engine {
   func close(session: String) {}
   func warm(system: String) {}
+  func interrupt(session: String) -> Bool { false }
 }
+
+/// A reply was stopped part-way because nobody wants it any more. The engine still has the conversation.
+struct Interrupted: Error {}
 
 enum EngineName: String, CaseIterable {
   case gemini, claude, codex, agy
@@ -304,6 +311,8 @@ final class Turn {
   var onText: ((String) -> Void)?
   /// The reply came in pieces, so the finished text only replaces what was collected.
   var streamed = false
+  /// It has been told to stop.
+  private(set) var interrupted = false
   private var continuation: CheckedContinuation<String, Error>?
   private var outcome: Result<String, Error>?
   private let lock = NSLock()
@@ -331,11 +340,21 @@ final class Turn {
     }
   }
 
-  func finish(error: String? = nil) {
+  /// Marks a reply that's still coming as told to stop. False when it has ended, or has been told already.
+  func interrupt() -> Bool {
+    lock.withLock {
+      guard outcome == nil, !interrupted else { return false }
+      interrupted = true
+      return true
+    }
+  }
+
+  /// `stopped` when the engine says it ended because it was told to stop, which isn't the engine failing.
+  func finish(error: String? = nil, stopped: Bool = false) {
     lock.lock()
     guard outcome == nil else { lock.unlock(); return }
     let answer = collected.trimmingCharacters(in: .whitespacesAndNewlines)
-    let result: Result<String, Error> = error.map { .failure(EngineError(message: $0)) }
+    let result: Result<String, Error> = error.map { .failure(stopped ? Interrupted() : EngineError(message: $0)) }
       ?? (answer.isEmpty ? .failure(EngineError(message: "The engine gave no answer.")) : .success(answer))
     outcome = result
     let continuation = self.continuation
@@ -387,7 +406,7 @@ final class ClaudeEngine: Engine, Stoppable {
       }
       guard message["type"] as? String == "result" else { return }
       if message["is_error"] as? Bool == true {
-        turn.finish(error: message["result"] as? String ?? "Claude stopped with an error.")
+        turn.finish(error: message["result"] as? String ?? "Claude stopped with an error.", stopped: turn.interrupted)
       } else {
         if turn.text.isEmpty { turn.append(message["result"] as? String ?? "") }
         turn.finish()
@@ -431,10 +450,22 @@ final class ClaudeEngine: Engine, Stoppable {
     } + [["type": "text", "text": prompt]]]])
     do {
       return try await turn.wait()
+    } catch is Interrupted {
+      throw Interrupted()
     } catch {
       close(session: session)
       throw error
     }
+  }
+
+  func interrupt(session: String) -> Bool {
+    lock.lock()
+    let process = sessions[session]?.0
+    let turn = process.flatMap { turns[ObjectIdentifier($0)] }
+    lock.unlock()
+    guard let process, !process.closed, let turn, turn.interrupt() else { return false }
+    process.send(["type": "control_request", "request_id": UUID().uuidString, "request": ["subtype": "interrupt"]])
+    return true
   }
 
   func close(session: String) {
