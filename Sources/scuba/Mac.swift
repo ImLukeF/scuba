@@ -591,6 +591,19 @@ func topmostWindow(on target: Display, in displayList: [Display], exclude: Set<C
   return fallback
 }
 
+/// The middle of the front app's front window. Asks the window server, so a busy app can't hold it up.
+func frontWindowCentre() -> CGPoint? {
+  guard let pid = frontApp()?.processIdentifier,
+    let info = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]]
+  else { return nil }
+  for window in info where window[kCGWindowOwnerPID as String] as? Int == Int(pid) && window[kCGWindowLayer as String] as? Int == 0 {
+    guard let raw = window[kCGWindowBounds as String] as? NSDictionary, let bounds = CGRect(dictionaryRepresentation: raw as CFDictionary),
+      bounds.width > 40, bounds.height > 40 else { continue }
+    return CGPoint(x: bounds.midX, y: bounds.midY)
+  }
+  return nil
+}
+
 func listWindows(_ args: [String: Any]) -> [String: Any] {
   let exclude = Set((args["excludeWindowIds"] as? [Int] ?? []).map { CGWindowID($0) })
   let list = displays()

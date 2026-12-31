@@ -191,45 +191,70 @@ func waitForChange(_ action: [String: Any]) throws -> String {
   return "Changed after \(Int((at - start) * 1000))ms."
 }
 
-/// Follows one display through a task, so the next look comes as soon as the screen has reacted and gone still, and a
-/// click that did nothing is noticed. Whatever was already moving before Scuba acted (a spinner, a video) is ignored.
+/// Follows the screen through a task, so the next look comes as soon as it has reacted and gone still, and a click that
+/// did nothing is noticed. Every display is watched, since an app may open on any of them, but only the one with the front
+/// window counts. Whatever was already moving there before Scuba acted (a spinner, a video) is ignored.
 final class Pulse: @unchecked Sendable {
   /// The running task's.
   static var current: Pulse? { stateLock.withLock { running } }
   private static var running: Pulse?
   private let lock = NSLock()
-  private var watcher: ScreenWatcher?
+  private var watchers: [ScreenWatcher] = []
+  /// Displays not being watched yet. Until there are none, a change could be missed.
+  private var blind: Set<Int>
   private var ended = false
-  private var previous: Frame?
-  private var changed: TimeInterval = 0
+  /// Each display's last frame.
+  private var previous: [Int: Frame] = [:]
+  private var changes: [Int: TimeInterval] = [:]
+  private let front: () -> Int
+  private var inFront: (display: Int, at: TimeInterval)?
   /// When Scuba last did something, or nil while it's only looking.
   private var acted: TimeInterval?
-  /// How often each patch changed by itself since the last look.
-  private var restless: [Int: Int] = [:]
+  /// How often each patch of each display changed by itself since the last look.
+  private var restless: [Int: [Int: Int]] = [:]
 
-  init(_ area: CGRect) {
+  init(_ areas: [CGRect], front: (() -> Int)? = nil) {
+    blind = Set(areas.indices)
+    self.front = front ?? { frontWindowCentre().flatMap { centre in areas.firstIndex { $0.contains(centre) } } ?? 0 }
     stateLock.withLock { Self.running = self }
-    DispatchQueue.global(qos: .userInteractive).async { [self] in
-      let made = try? ScreenWatcher(area: area, maxSide: 640, rate: 60) { [weak self] in self?.see($0) }
-      let late = lock.withLock {
-        if !ended { watcher = made }
-        return ended
+    for (index, area) in areas.enumerated() {
+      DispatchQueue.global(qos: .userInteractive).async { [self] in
+        guard let made = try? ScreenWatcher(area: area, maxSide: 640, rate: 60, handle: { [weak self] in self?.see($0, on: index) })
+        else { return }
+        let late = lock.withLock {
+          if !ended {
+            watchers.append(made)
+            blind.remove(index)
+          }
+          return ended
+        }
+        if late { made.stop() }
       }
-      if late { made?.stop() }
     }
   }
 
-  private func see(_ frame: Frame) {
+  func see(_ frame: Frame, on display: Int) {
     let before: Frame? = lock.withLock {
-      defer { previous = frame }
-      return previous
+      defer { previous[display] = frame }
+      return previous[display]
     }
     guard let before else { return }
     let patches = changedPatches(before, frame)
     guard !patches.isEmpty else { return }
     lock.withLock {
-      if acted == nil { for patch in patches { restless[patch, default: 0] += 1 } }
-      else if patches.contains(where: { restless[$0, default: 0] < 3 }) { changed = frame.at }
+      if acted == nil { for patch in patches { restless[display, default: [:]][patch, default: 0] += 1 } }
+      else if patches.contains(where: { (restless[display]?[$0] ?? 0) < 3 }) { changes[display] = frame.at }
+    }
+  }
+
+  /// When the display with the front window last changed.
+  private func changed() -> TimeInterval {
+    let now = CACurrentMediaTime()
+    if let known = lock.withLock({ inFront }), now - known.at < 0.05 { return lock.withLock { changes[known.display] ?? 0 } }
+    let display = front()
+    return lock.withLock {
+      inFront = (display, now)
+      return changes[display] ?? 0
     }
   }
 
@@ -238,12 +263,12 @@ final class Pulse: @unchecked Sendable {
 
   func end() {
     stateLock.withLock { if Self.running === self { Self.running = nil } }
-    let running: ScreenWatcher? = lock.withLock {
+    let running: [ScreenWatcher] = lock.withLock {
       ended = true
-      defer { watcher = nil }
-      return watcher
+      defer { watchers = [] }
+      return watchers
     }
-    if let running { DispatchQueue.global().async { running.stop() } }
+    for watcher in running { DispatchQueue.global().async { watcher.stop() } }
   }
 
   /// Something is about to be done, and the screen should react.
@@ -251,20 +276,21 @@ final class Pulse: @unchecked Sendable {
 
   /// Whether nothing has changed for this long since the last thing done, so nothing more is coming.
   func still(for seconds: TimeInterval) -> Bool {
-    lock.withLock { watcher != nil && CACurrentMediaTime() - max(changed, acted ?? 0) > seconds }
+    let changed = changed()
+    return lock.withLock { blind.isEmpty && !ended && CACurrentMediaTime() - max(changed, acted ?? 0) > seconds }
   }
 
   /// Waits for the screen to react to the last thing done, then for it to hold still. False when it never reacted
   /// within `reaction` seconds.
   func settle(atMost longest: Double = 1, reaction: Double = 0.6) -> Bool {
-    guard lock.withLock({ watcher != nil }) else {
+    guard lock.withLock({ blind.isEmpty && !ended }) else {
       usleep(UInt32(min(longest, 0.15) * 1_000_000))
       return true
     }
     let from = CACurrentMediaTime()
     while !isTakeoverTripped() {
       let now = CACurrentMediaTime()
-      let (changed, start) = lock.withLock { (changed, acted ?? 0) }
+      let changed = changed(), start = lock.withLock { acted ?? 0 }
       if changed < start {
         if now - max(from, start) > min(longest, reaction) { return false }
       } else if now - changed > 0.12 || now - from > longest {

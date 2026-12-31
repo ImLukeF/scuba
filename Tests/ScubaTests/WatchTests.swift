@@ -1,4 +1,6 @@
 import CoreGraphics
+import Foundation
+import QuartzCore
 import Testing
 @testable import scuba
 
@@ -20,5 +22,33 @@ import Testing
   @Test func ignoresFramesThatLookTheSame() {
     #expect(!changed(frame(100, 80), frame(100, 80)))
     #expect(!changed(frame(100, 80), frame(100, 80, paint: CGRect(x: 10, y: 10, width: 1, height: 1))))
+  }
+
+  private func at(_ time: TimeInterval, _ frame: Frame) -> Frame {
+    Frame(pixels: frame.pixels, width: frame.width, height: frame.height, at: time)
+  }
+
+  private let blink = CGRect(x: 40, y: 20, width: 12, height: 12)
+
+  /// Does something with the front window on the second display, then changes one display, and says if Scuba noticed.
+  private func notices(changeOn display: Int, alreadyMoving: Bool = false) -> Bool {
+    let pulse = Pulse([], front: { 1 })
+    defer { pulse.end() }
+    for turn in 0..<(alreadyMoving ? 6 : 1) {
+      for each in 0...1 { pulse.see(frame(100, 80, paint: turn % 2 == 1 ? blink : nil), on: each) }
+    }
+    pulse.act()
+    pulse.see(at(CACurrentMediaTime() + 10, frame(100, 80, paint: alreadyMoving ? nil : blink)), on: display)
+    Thread.sleep(forTimeInterval: 0.02)
+    return !pulse.still(for: 0.01)
+  }
+
+  @Test func followsTheDisplayWithTheFrontWindow() {
+    #expect(notices(changeOn: 1))
+    #expect(!notices(changeOn: 0))
+  }
+
+  @Test func ignoresWhatWasAlreadyMoving() {
+    #expect(!notices(changeOn: 1, alreadyMoving: true))
   }
 }

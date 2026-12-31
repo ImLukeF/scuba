@@ -388,7 +388,7 @@ private func runSteps(
       looked = since(lookStarted)
       ask = { onText in try await askPatiently(brain, prompt: prompt, images: images, session: session.id, onText: onText) }
     }
-    if let pulse { pulse.rest() } else if let shot = currentLastShot() { pulse = Pulse(shot.display) }
+    if let pulse { pulse.rest() } else { pulse = Pulse(region.map { [$0] } ?? displays().map(\.bounds)) }
     let runner = ActionRunner(asked: session.asked)
     let askStarted = Date()
     var firstAction: Int?
