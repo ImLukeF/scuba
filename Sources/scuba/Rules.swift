@@ -117,6 +117,8 @@ private func keyboardOffLimits() -> Bool {
   return offLimits(owner(of: focused as! AXUIElement))
 }
 
+let offLimitsMessage = "That app is off limits for this job. Do it another way, or answer that it needs an app you can't use."
+
 /// Stops an action that would work in an app the job's rules rule out.
 func guardRules(_ action: [String: Any]) throws {
   guard let rules = currentRules() else { return }
@@ -131,5 +133,5 @@ func guardRules(_ action: [String: Any]) throws {
   case "click_ref", "click_text", "type", "paste", "fill", "pick", "key": refused = keyboardOffLimits()
   default: refused = false
   }
-  if refused { throw fail("That app is off limits for this job. Do it another way, or answer that it needs an app you can't use.") }
+  if refused { throw fail(offLimitsMessage) }
 }

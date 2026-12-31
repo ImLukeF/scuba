@@ -37,6 +37,9 @@ private func frontWindowNow() -> CollectResult? {
   return collectWithMenus(mainWindow(of: app.processIdentifier), limit: 400, budget: 0.2, text: true)
 }
 
+/// What the front app put in a control's place when it rebuilt it.
+func rebuilt(_ ref: Ref) -> Ref? { frontWindowNow()?.elements.map(\.0).first(where: ref.isSame) }
+
 /// Whether an app draws its own controls, as 3D, video and drawing apps do, leaving only the window's own buttons to list.
 private func drawsItself(_ found: CollectResult?) -> Bool { (found?.elements.count ?? 0) < 5 }
 
@@ -141,7 +144,7 @@ let dropdownRoles: Set<String> = [kAXPopUpButtonRole, kAXMenuButtonRole, kAXComb
 
 /// The field or dropdown an action means: by its ref, or by its name once it's on screen.
 func field(_ action: [String: Any], of roles: Set<String>) throws -> Ref {
-  guard let name = action["name"] as? String else { return try lookup(action["ref"]) }
+  guard let name = action["name"] as? String else { return try live(action["ref"]) }
   var target: Ref?
   waitUntil(seconds: waitLimit(action, default: 3)) {
     guard let now = frontWindowNow() else { return false }
@@ -162,6 +165,15 @@ func nearest(to label: CGRect, in fields: [Ref]) -> Ref? {
   return under.min { $0.frame.minY < $1.frame.minY }
 }
 
+/// Where the front window says `text` now: a control, or failing that, the words themselves. Words, or something that
+/// only mentions them, will do once the control that says them has had `waited` long enough to show up.
+private func sighting(of text: String, in now: CollectResult?, waited: TimeInterval, menuBar: Bool) -> (target: Ref?, drawn: CGRect?) {
+  var target = now.flatMap { control(saying: text, in: $0, exactly: true) } ?? (menuBar ? menuBarItem(saying: text) : nil)
+  if target == nil, waited > 0.3 { target = now.flatMap { words(saying: text, in: $0, exactly: true) } }
+  if target == nil, waited > 0.6 { target = now.flatMap { control(saying: text, in: $0) ?? words(saying: text, in: $0) } }
+  return (target, target == nil && (drawsItself(now) || waited > 0.6) ? pictured(text) : nil)
+}
+
 /// Clicks whatever says `text` once it's on screen: a control, a menu, or failing those, the words themselves.
 func clickText(_ action: [String: Any], hud: Bool) throws -> String {
   let text = action["text"] as? String ?? ""
@@ -169,14 +181,7 @@ func clickText(_ action: [String: Any], hud: Bool) throws -> String {
   var drawn: CGRect?
   let started = Date()
   waitUntil(seconds: waitLimit(action, default: 3)) {
-    let now = frontWindowNow()
-    target = now.flatMap { control(saying: text, in: $0, exactly: true) } ?? menuBarItem(saying: text)
-    // Words, or something that only mentions them, will do once the control that says them has had time to show up.
-    if target == nil, Date().timeIntervalSince(started) > 0.3 { target = now.flatMap { words(saying: text, in: $0, exactly: true) } }
-    if target == nil, Date().timeIntervalSince(started) > 0.6 {
-      target = now.flatMap { control(saying: text, in: $0) ?? words(saying: text, in: $0) }
-    }
-    if target == nil, drawsItself(now) || Date().timeIntervalSince(started) > 0.6 { drawn = pictured(text) }
+    (target, drawn) = sighting(of: text, in: frontWindowNow(), waited: Date().timeIntervalSince(started), menuBar: true)
     return target != nil || drawn != nil || Pulse.current?.still(for: 1.2) == true
   }
   guard let frame = target?.frame ?? drawn else { throw fail("Nothing saying \"\(text)\" showed up in the front window.") }
@@ -190,6 +195,37 @@ func clickText(_ action: [String: Any], hud: Bool) throws -> String {
     try click(spot, button: button, count: count, flags: heldKeys(action))
   }
   return "clicked"
+}
+
+/// A drag with the things it names found on screen, each given as its spot. A name is found when the drag runs, so
+/// it can pick up or drop onto something that wasn't there when the engine looked. In place of that look, the screen
+/// has to have gone still first. The engine does this without being told it can; telling it saved no looks.
+func located(_ action: [String: Any]) throws -> [String: Any] {
+  let points = action["points"] as? [[String: Any]] ?? []
+  let names = points.compactMap { $0["name"] as? String }
+  guard !names.isEmpty else { return action }
+  if let front = frontApp(), offLimits(front) { throw fail(offLimitsMessage) }
+  _ = Pulse.current?.settle()
+  var frames: [CGRect?] = [], before: [CGRect?] = []
+  let started = Date()
+  waitUntil(seconds: 3) {
+    let now = frontWindowNow(), waited = Date().timeIntervalSince(started)
+    before = frames
+    frames = names.map { name in
+      let seen = sighting(of: name, in: now, waited: waited, menuBar: false)
+      return seen.target?.frame ?? seen.drawn
+    }
+    // Things slide into place, like a renamed folder to its new spot in a list, so each has to be where it was last time.
+    return (!frames.contains(nil) && frames == before) || (waited > 1.2 && Pulse.current?.still(for: 1.2) == true)
+  }
+  var found = frames.makeIterator()
+  var action = action
+  action["points"] = try points.map { point -> [String: Any] in
+    guard let name = point["name"] as? String else { return point }
+    guard let frame = found.next() ?? nil else { throw fail("Nothing saying \"\(name)\" showed up in the front window.") }
+    return ["x": Double(frame.midX), "y": Double(frame.midY), "space": "screen"]
+  }
+  return action
 }
 
 /// Waits until an app is in front, or some text shows in the front window.

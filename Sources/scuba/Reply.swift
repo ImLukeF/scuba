@@ -140,6 +140,19 @@ struct ReplyReader {
     text.count > 1 && text.hasPrefix("\"") && text.hasSuffix("\"") ? String(text.dropFirst().dropLast()) : text
   }
 
+  /// The parts of "e4 100, 200 \"New Folder\"": split at spaces and commas, with anything in quotes kept whole.
+  private static func pieces(_ text: String) -> [String] {
+    var parts: [String] = [], part = "", quoted = false
+    for character in text {
+      if character == "\"" { quoted.toggle() }
+      if !quoted, character == " " || character == "," {
+        if !part.isEmpty { parts.append(part) }
+        part = ""
+      } else { part.append(character) }
+    }
+    return part.isEmpty ? parts : parts + [part]
+  }
+
   /// "420 230 Best price"
   private static func placed(_ text: String) -> [String: Any] {
     let parts = text.split(separator: " ", maxSplits: 2)
@@ -203,8 +216,9 @@ struct ReplyReader {
       return spot.count == 3 ? ["type": "scroll", "x": spot[0], "y": spot[1], "dy": Int(last)] : ["type": "scroll", "dy": Int(last)]
     case "drag":
       var points: [[String: Any]] = []
-      var parts = rest.split { $0 == " " || $0 == "," }.map(String.init)[...]
+      var parts = pieces(rest)[...]
       while let first = parts.popFirst() {
+        if first.hasPrefix("\"") { points.append(["name": unquoted(first)]); continue }
         if isRef(first) { points.append(["ref": first]); continue }
         guard let x = Double(first), let y = parts.popFirst().flatMap(Double.init) else { break }
         points.append(["x": x, "y": y])

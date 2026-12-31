@@ -174,8 +174,9 @@ final class ActionRunner {
         if !skip {
           let type = action["type"] as? String ?? ""
           lock.withLock { shows = showing.contains(type) }
-          if type != "wait" { Pulse.current?.act() }
           do {
+            let action = try located(action)
+            if type != "wait" { Pulse.current?.act() }
             try guardRules(action)
             try guardTerminals(action, asked: asked)
             let results = try guiAction(["actions": [action], "hud": true])["results"] as? [[String: Any]]

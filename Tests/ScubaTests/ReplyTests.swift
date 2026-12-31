@@ -51,6 +51,25 @@ struct ReplyTests {
     #expect(actions[6]["text"] as? String == "a b")
   }
 
+  @Test func aDragCanNameWhatItPicksUpAndWhereItDrops() {
+    let actions = read("drag \"scuba-test-a.txt\" \"Scuba test archive\"\ndrag e16 \"Done\"\ndrag \"Water the plants\" 684, 260\nlook").actions
+    let points = actions.map { $0["points"] as? [[String: Any]] ?? [] }
+    #expect(points[0].map { $0["name"] as? String } == ["scuba-test-a.txt", "Scuba test archive"])
+    #expect(points[1][0]["ref"] as? String == "e16" && points[1][1]["name"] as? String == "Done")
+    #expect(points[2][0]["name"] as? String == "Water the plants" && points[2][1]["x"] as? Double == 684 && points[2][1]["y"] as? Double == 260)
+  }
+
+  @Test func aRebuiltControlIsTheSameKindSayingTheSameInTheSamePlace() {
+    let control = { (role: String, name: String, x: CGFloat) in
+      Ref(element: AXUIElementCreateSystemWide(), frame: CGRect(x: x, y: 300, width: 13, height: 13), role: role, name: name)
+    }
+    let arrow = control(kAXDisclosureTriangleRole, "\"0\"", 170)
+    #expect(arrow.isSame(as: control(kAXDisclosureTriangleRole, "\"0\"", 171)))
+    #expect(!arrow.isSame(as: control(kAXDisclosureTriangleRole, "\"0\"", 190)))
+    #expect(!arrow.isSame(as: control(kAXDisclosureTriangleRole, "\"1\"", 170)))
+    #expect(!arrow.isSame(as: control(kAXButtonRole, "\"0\"", 170)))
+  }
+
   @Test func fieldsAndDropdownsCanGoByName() {
     let actions = read("fill \"Save As\" Budget 2027\npick \"Paper Size\" US Letter\npick \"Format\" \"PNG\"\nfill \"Notes\"\ndone").actions
     #expect(actions.map { $0["name"] as? String } == ["Save As", "Paper Size", "Format", "Notes"])

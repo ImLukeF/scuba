@@ -330,6 +330,12 @@ struct Ref {
   let role: String
   /// What it says, for telling you and the engine about it.
   let name: String
+
+  /// Whether `other` is this control as its app has since rebuilt it: the same kind of thing, saying the same, in the same place.
+  func isSame(as other: Ref) -> Bool {
+    role == other.role && name == other.name && abs(frame.midX - other.frame.midX) <= 2 && abs(frame.midY - other.frame.midY) <= 2
+      && abs(frame.width - other.frame.width) <= 2 && abs(frame.height - other.frame.height) <= 2
+  }
 }
 
 var refs: [Int: Ref] = [:]
@@ -1467,6 +1473,13 @@ func lookup(_ raw: Any?) throws -> Ref {
   return ref
 }
 
+/// The control a ref stands for, to act on. An app can rebuild a control after the look, as Finder does a folder's row
+/// once something is moved into it; then it's the one that has taken its place.
+func live(_ raw: Any?) throws -> Ref {
+  let ref = try lookup(raw)
+  return axFrame(ref.element) == nil ? rebuilt(ref) ?? ref : ref
+}
+
 /// Where a control is now: things move between the look and the click, and may have scrolled out of view.
 func spot(_ ref: Ref) throws -> CGPoint {
   guard let frame = axFrame(ref.element) else { throw fail("\(ref.name) is no longer there.") }
@@ -1580,7 +1593,7 @@ func point(_ args: [String: Any], _ xKey: String, _ yKey: String) throws -> CGPo
 
 /// A spot an action gives: a control's ref, or x and y.
 func place(_ target: [String: Any]) throws -> CGPoint {
-  target["ref"] != nil ? try spot(try lookup(target["ref"])) : try point(target, "x", "y")
+  target["ref"] != nil ? try spot(try live(target["ref"])) : try point(target, "x", "y")
 }
 
 /// The modifier keys an action holds down.
@@ -1597,7 +1610,7 @@ func guiStep(_ action: [String: Any], showHud: Bool) throws -> [String: Any] {
   let wantsHud = showHud || (action["hud"] as? Bool == true)
   switch type {
   case "click_ref":
-    let ref = try lookup(action["ref"])
+    let ref = try live(action["ref"])
     if wantsHud {
       let center = CGPoint(x: ref.frame.midX, y: ref.frame.midY)
       let bounds = displayBoundsFor(center)
