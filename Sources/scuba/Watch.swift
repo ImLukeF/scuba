@@ -207,14 +207,20 @@ final class Pulse: @unchecked Sendable {
   private var previous: [Int: Frame] = [:]
   private var changes: [Int: TimeInterval] = [:]
   private let front: () -> Int
+  /// Whether the user has taken over, which ends any wait.
+  private let stopped: () -> Bool
   private var inFront: (display: Int, at: TimeInterval)?
-  /// When Scuba last did something, or nil while it's only looking.
-  private var acted: TimeInterval?
+  /// When Scuba last started on something, or nil while it's only looking.
+  private var began: TimeInterval?
+  /// When it started on the last thing it got done that the screen should answer, or nil when there's been none since
+  /// the last look.
+  private var done: TimeInterval?
   /// How often each patch of each display changed by itself since the last look.
   private var restless: [Int: [Int: Int]] = [:]
 
-  init(_ areas: [CGRect], front: (() -> Int)? = nil) {
+  init(_ areas: [CGRect], front: (() -> Int)? = nil, stopped: @escaping () -> Bool = isTakeoverTripped) {
     blind = Set(areas.indices)
+    self.stopped = stopped
     self.front = front ?? { frontWindowCentre().flatMap { centre in areas.firstIndex { $0.contains(centre) } } ?? 0 }
     stateLock.withLock { Self.running = self }
     for (index, area) in areas.enumerated() {
@@ -242,7 +248,7 @@ final class Pulse: @unchecked Sendable {
     let patches = changedPatches(before, frame)
     guard !patches.isEmpty else { return }
     lock.withLock {
-      if acted == nil { for patch in patches { restless[display, default: [:]][patch, default: 0] += 1 } }
+      if began == nil { for patch in patches { restless[display, default: [:]][patch, default: 0] += 1 } }
       else if patches.contains(where: { (restless[display]?[$0] ?? 0) < 3 }) { changes[display] = frame.at }
     }
   }
@@ -259,7 +265,7 @@ final class Pulse: @unchecked Sendable {
   }
 
   /// Scuba is looking, so what moves from here moves by itself.
-  func rest() { lock.withLock { acted = nil; restless = [:] } }
+  func rest() { lock.withLock { began = nil; done = nil; restless = [:] } }
 
   func end() {
     stateLock.withLock { if Self.running === self { Self.running = nil } }
@@ -271,28 +277,31 @@ final class Pulse: @unchecked Sendable {
     for watcher in running { DispatchQueue.global().async { watcher.stop() } }
   }
 
-  /// Something is about to be done, and the screen should react.
-  func act() { lock.withLock { acted = CACurrentMediaTime() } }
+  /// Something is about to be done. What changes from here is the screen's answer.
+  func act() { lock.withLock { began = CACurrentMediaTime() } }
+
+  /// It's done, and was something the screen should answer: not a wait, a picture, or a command that failed.
+  func did() { lock.withLock { done = began } }
 
   /// Whether nothing has changed for this long since the last thing done, so nothing more is coming.
   func still(for seconds: TimeInterval) -> Bool {
     let changed = changed()
-    return lock.withLock { blind.isEmpty && !ended && CACurrentMediaTime() - max(changed, acted ?? 0) > seconds }
+    return lock.withLock { blind.isEmpty && !ended && CACurrentMediaTime() - max(changed, began ?? 0) > seconds }
   }
 
   /// Waits for the screen to react to the last thing done, then for it to hold still. False when it never reacted
-  /// within `reaction` seconds.
+  /// within `reaction` seconds. When nothing has been done that it would react to, only waits for it to hold still.
   func settle(atMost longest: Double = 1, reaction: Double = 0.6) -> Bool {
     guard lock.withLock({ blind.isEmpty && !ended }) else {
       usleep(UInt32(min(longest, 0.15) * 1_000_000))
       return true
     }
     let from = CACurrentMediaTime()
-    while !isTakeoverTripped() {
+    while !stopped() {
       let now = CACurrentMediaTime()
-      let changed = changed(), start = lock.withLock { acted ?? 0 }
-      if changed < start {
-        if now - max(from, start) > min(longest, reaction) { return false }
+      let changed = changed()
+      if let done = lock.withLock({ done }), changed < done {
+        if now - from > min(longest, reaction) { return false }
       } else if now - changed > 0.12 || now - from > longest {
         return true
       }

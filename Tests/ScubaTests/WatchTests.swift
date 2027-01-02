@@ -48,6 +48,37 @@ import Testing
     #expect(!notices(changeOn: 0))
   }
 
+  @Test func waitsForTheScreenToAnswerOnlyWhatWasDone() {
+    let pulse = Pulse([], front: { 0 }, stopped: { false })
+    defer { pulse.end() }
+    let waited = { (reacts: Bool, work: () -> Void) -> Double in
+      work()
+      let from = CACurrentMediaTime()
+      #expect(pulse.settle(atMost: 1, reaction: 0.3) == reacts)
+      return CACurrentMediaTime() - from
+    }
+    // A wait, a picture or a command that failed starts, but nothing is done.
+    #expect(waited(true) { pulse.act() } < 0.1)
+    #expect(waited(false) { pulse.act(); pulse.did() } >= 0.3)
+    // One that follows something done doesn't hide that it was.
+    #expect(waited(false) { pulse.act() } >= 0.3)
+    // The next look starts afresh.
+    #expect(waited(true) { pulse.rest(); pulse.act() } < 0.1)
+  }
+
+  @Test func aWaitAfterSomethingDoneStillCountsTheScreensAnswerToIt() {
+    let pulse = Pulse([], front: { 0 }, stopped: { false })
+    defer { pulse.end() }
+    pulse.see(frame(100, 80), on: 0)
+    pulse.act()
+    pulse.did()
+    pulse.see(at(CACurrentMediaTime(), frame(100, 80, paint: blink)), on: 0)
+    pulse.act()
+    let from = CACurrentMediaTime()
+    #expect(pulse.settle(atMost: 1, reaction: 1))
+    #expect(CACurrentMediaTime() - from < 0.3)
+  }
+
   @Test func ignoresWhatWasAlreadyMoving() {
     #expect(!notices(changeOn: 1, alreadyMoving: true))
   }

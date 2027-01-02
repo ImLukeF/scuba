@@ -147,6 +147,8 @@ final class ActionRunner {
   private(set) var said: [String] = []
   /// The last action to run should have shown on screen.
   private(set) var shows = false
+  /// How long each action took, in the order they ran.
+  private(set) var took: [String] = []
   private var waiters: [CheckedContinuation<Void, Never>] = []
 
   var ran: Int { lock.withLock { finished } }
@@ -155,6 +157,8 @@ final class ActionRunner {
   /// Actions that change what's on screen whenever they work. Even a silent shortcut flashes its menu.
   private let showing: Set<String> = ["click", "click_ref", "click_text", "type", "paste", "fill", "pick", "drag", "key"]
   private let telling: Set<String> = ["snap", "record", "wait_for_change"]
+  /// Actions that leave the screen as it was: they only wait, or take a picture of it.
+  private let leaving: Set<String> = ["wait", "wait_for", "wait_for_change", "wait_for_sound", "watch", "snap", "record", "camera"]
   /// What the user has asked for, in their words.
   private let asked: [String]
 
@@ -174,12 +178,15 @@ final class ActionRunner {
         if !skip {
           let type = action["type"] as? String ?? ""
           lock.withLock { shows = showing.contains(type) }
+          let began = Date()
+          defer { lock.withLock { took.append("\(type) \(Int(Date().timeIntervalSince(began) * 1000))") } }
           do {
             let action = try located(action)
             if type != "wait" { Pulse.current?.act() }
             try guardRules(action)
             try guardTerminals(action, asked: asked)
             let results = try guiAction(["actions": [action], "hud": true])["results"] as? [[String: Any]]
+            if !leaving.contains(type) { Pulse.current?.did() }
             if telling.contains(type), let done = results?.first?["done"] as? String { lock.withLock { said.append(done) } }
           } catch {
             let message = (error as? Failure)?.message ?? error.localizedDescription
@@ -365,6 +372,7 @@ private func runSteps(
   var pulse: Pulse?
   var fixing = false
   // Before telling the engine its last command changed nothing, give slower apps (Finder making an alias) a second.
+  // Nothing is given to a command that failed, only waited or took a picture: the screen has nothing to answer.
   let settled = { await Task.detached { Pulse.current?.settle(atMost: 1, reaction: 1) ?? true }.value }
   defer {
     pulse?.end()
@@ -459,7 +467,9 @@ private func runSteps(
                                             hints: ScreenCard.resolve(reader.hints, screen: screen, region: region)))
     }
     await runner.settle()
-    if !reader.actions.isEmpty { clock.note("step \(step): actions done \(since(askStarted))ms after asking") }
+    if !reader.actions.isEmpty {
+      clock.note("step \(step): actions done \(since(askStarted))ms after asking: \(runner.took.joined(separator: ", "))")
+    }
     if stopped() { return Outcome(ok: false, result: "Stopped: you took over.", steps: step, seconds: seconds(), stopped: true) }
 
     let failed = runner.failure.map { (reader.actions[$0.index]["command"] as? Int ?? 0, $0.message) }
@@ -471,11 +481,17 @@ private func runSteps(
       line += ". Then \"\(reader.commands[index])\" failed, and nothing after it ran: \(message)"
       failures += 1
       if failures >= 3 { return Outcome(ok: false, result: message, steps: step, seconds: seconds()) }
+      let from = Date()
       _ = await settled()
+      clock.note("step \(step): settled \(since(from))ms after a failure")
     } else {
       failures = 0
       var reacted = true
-      if !reader.actions.isEmpty { reacted = await settled() }
+      if !reader.actions.isEmpty {
+        let from = Date()
+        reacted = await settled()
+        clock.note("step \(step): settled \(since(from))ms after \(runner.took.last ?? "")\(reacted ? "" : ", no reaction")")
+      }
       if !reacted && runner.shows { line += ". The screen didn't change after the last one, so it may not have worked" }
       if let ending = reader.ending, ending != .look, !ExtraPictures.shared.waiting {
         // "done" is written before its commands have finished, so it only counts once the AI has seen the result.
