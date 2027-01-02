@@ -1191,6 +1191,7 @@ let syntheticEventTag: Int64 = 0x5041524C // "PARL"
 
 func post(_ event: CGEvent?) {
   guard let event else { return }
+  Pulse.current?.touch()
   event.setIntegerValueField(.eventSourceUserData, value: syntheticEventTag)
   // macOS also reports the pointer where Scuba left it (a window opening under it, say), untagged. Measuring your
   // moves from here keeps those from looking like you grabbed the mouse.

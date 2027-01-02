@@ -212,6 +212,8 @@ final class Pulse: @unchecked Sendable {
   private var inFront: (display: Int, at: TimeInterval)?
   /// When Scuba last started on something, or nil while it's only looking.
   private var began: TimeInterval?
+  /// What it started on hasn't clicked or pressed anything yet: it's still waiting for its moment.
+  private var poised = false
   /// When it started on the last thing it got done that the screen should answer, or nil when there's been none since
   /// the last look.
   private var done: TimeInterval?
@@ -265,7 +267,7 @@ final class Pulse: @unchecked Sendable {
   }
 
   /// Scuba is looking, so what moves from here moves by itself.
-  func rest() { lock.withLock { began = nil; done = nil; restless = [:] } }
+  func rest() { lock.withLock { began = nil; poised = false; done = nil; restless = [:] } }
 
   func end() {
     stateLock.withLock { if Self.running === self { Self.running = nil } }
@@ -278,7 +280,11 @@ final class Pulse: @unchecked Sendable {
   }
 
   /// Something is about to be done. What changes from here is the screen's answer.
-  func act() { lock.withLock { began = CACurrentMediaTime() } }
+  func act() { lock.withLock { began = CACurrentMediaTime(); poised = true } }
+
+  /// Its first click or key is going in. What changed while it waited for its moment (a caret blinking before Return,
+  /// the menu it was waiting on opening) was no answer to it, so the answer is what changes from here.
+  func touch() { lock.withLock { if poised { began = CACurrentMediaTime(); poised = false } } }
 
   /// It's done, and was something the screen should answer: not a wait, a picture, or a command that failed.
   func did() { lock.withLock { done = began } }

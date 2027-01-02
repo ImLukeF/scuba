@@ -79,6 +79,26 @@ import Testing
     #expect(CACurrentMediaTime() - from < 0.3)
   }
 
+  @Test func whatChangedWhileACommandWaitedForItsMomentIsNoAnswerToIt() {
+    let pulse = Pulse([], front: { 0 }, stopped: { false })
+    defer { pulse.end() }
+    pulse.see(frame(100, 80), on: 0)
+    pulse.act()
+    pulse.see(at(CACurrentMediaTime(), frame(100, 80, paint: blink)), on: 0)
+    Thread.sleep(forTimeInterval: 0.002)
+    pulse.touch()
+    pulse.did()
+    #expect(!pulse.settle(atMost: 1, reaction: 0.2))
+    // Its second key is part of the same command, so what the first one changed still counts.
+    pulse.act()
+    pulse.touch()
+    pulse.see(at(CACurrentMediaTime(), frame(100, 80)), on: 0)
+    Thread.sleep(forTimeInterval: 0.002)
+    pulse.touch()
+    pulse.did()
+    #expect(pulse.settle(atMost: 1, reaction: 0.2))
+  }
+
   @Test func ignoresWhatWasAlreadyMoving() {
     #expect(!notices(changeOn: 1, alreadyMoving: true))
   }
